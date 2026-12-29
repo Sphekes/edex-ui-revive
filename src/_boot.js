@@ -53,10 +53,12 @@ const innerKblayoutsDir = path.join(__dirname, "assets/kb_layouts");
 const fontsDir = path.join(electron.app.getPath("userData"), "fonts");
 const innerFontsDir = path.join(__dirname, "assets/fonts");
 
-// Unset proxy env variables to avoid connection problems on the internal websockets
-// See #222
-if (process.env.http_proxy) delete process.env.http_proxy;
-if (process.env.https_proxy) delete process.env.https_proxy;
+// Use native Wayland + Wayland IME on Linux when available
+if (process.platform === "linux") {
+    app.commandLine.appendSwitch("ozone-platform-hint", "auto");
+    app.commandLine.appendSwitch("enable-wayland-ime");
+    app.commandLine.appendSwitch("wayland-text-input-version", "3");
+}
 
 // Bypass GPU acceleration blocklist, trading a bit of stability for a great deal of performance, mostly on Linux
 app.commandLine.appendSwitch("ignore-gpu-blocklist");
@@ -175,7 +177,7 @@ function createWindow(settings) {
     } else {
         display = electron.screen.getPrimaryDisplay();
     }
-    let {x, y, width, height} = display.bounds;
+    let {x, y, width, height} = (display && display.bounds) ? display.bounds : {x: 0, y: 0, width: 1280, height: 720};
     width++; height++;
     win = new BrowserWindow({
         title: "eDEX-UI",
@@ -192,7 +194,6 @@ function createWindow(settings) {
         backgroundColor: '#000000',
         webPreferences: {
             devTools: true,
-	    enableRemoteModule: true,
             contextIsolation: false,
             backgroundThrottling: false,
             webSecurity: true,
@@ -200,6 +201,25 @@ function createWindow(settings) {
             nodeIntegrationInSubFrames: false,
             allowRunningInsecureContent: false,
             experimentalFeatures: settings.experimentalFeatures || false
+        }
+    });
+
+    require("@electron/remote/main").enable(win.webContents);
+
+    win.webContents.on("did-start-navigation", (e, navUrl, isInPlace, isMainFrame) => {
+        if (isMainFrame && !isInPlace) {
+            if (tty && typeof tty.detachRenderer === "function") {
+                tty.detachRenderer();
+            }
+            if (extraTtys) {
+                Object.keys(extraTtys).forEach(key => {
+                    if (extraTtys[key] !== null) {
+                        const term = extraTtys[key];
+                        extraTtys[key] = null;
+                        term.close();
+                    }
+                });
+            }
         }
     });
 
@@ -240,14 +260,14 @@ app.on('ready', async () => {
         TERM_PROGRAM_VERSION: app.getVersion()
     }, settings.env);
 
-    signale.pending(`Creating new terminal process on port ${settings.port || '3000'}`);
+    signale.pending("Creating new primary terminal session (IPC)");
     tty = new Terminal({
         role: "server",
         shell: settings.shell,
         params: settings.shellArgs || '',
         cwd: settings.cwd,
         env: cleanEnv,
-        port: settings.port || 3000
+        sessionId: 0
     });
     signale.success(`Terminal back-end initialized!`);
     tty.onclosed = (code, signal) => {
@@ -274,58 +294,55 @@ app.on('ready', async () => {
     createWindow(settings);
 
     // Support for more terminals, used for creating tabs (currently limited to 4 extra terms)
-    extraTtys = {};
-    let basePort = settings.port || 3000;
-    basePort = Number(basePort) + 2;
-
-    for (let i = 0; i < 4; i++) {
-        extraTtys[basePort+i] = null;
-    }
+    extraTtys = {
+        1: null,
+        2: null,
+        3: null,
+        4: null
+    };
 
     ipc.on("ttyspawn", (e, arg) => {
-        let port = null;
+        let sessionId = null;
         Object.keys(extraTtys).forEach(key => {
-            if (extraTtys[key] === null && port === null) {
+            if (extraTtys[key] === null && sessionId === null) {
                 extraTtys[key] = {};
-                port = key;
+                sessionId = Number(key);
             }
         });
 
-        if (port === null) {
+        if (sessionId === null) {
             signale.error("TTY spawn denied (Reason: exceeded max TTYs number)");
             e.sender.send("ttyspawn-reply", "ERROR: max number of ttys reached");
         } else {
-            signale.pending(`Creating new TTY process on port ${port}`);
+            signale.pending(`Creating new TTY session #${sessionId} (IPC)`);
             let term = new Terminal({
                 role: "server",
                 shell: settings.shell,
                 params: settings.shellArgs || '',
                 cwd: tty.tty._cwd || settings.cwd,
                 env: cleanEnv,
-                port: port
+                sessionId
             });
-            signale.success(`New terminal back-end initialized at ${port}`);
+            signale.success(`New terminal back-end initialized for session #${sessionId}`);
             term.onclosed = (code, signal) => {
                 term.ondisconnected = () => {};
-                term.wss.close();
-                signale.complete(`TTY exited at ${port}`, code, signal);
-                extraTtys[term.port] = null;
+                signale.complete(`TTY session #${sessionId} exited`, code, signal);
+                extraTtys[sessionId] = null;
                 term = null;
             };
             term.onopened = pid => {
-                signale.success(`TTY ${port} connected to frontend (process PID ${pid})`);
+                signale.success(`TTY session #${sessionId} connected to frontend (process PID ${pid})`);
             };
             term.onresized = () => {};
             term.ondisconnected = () => {
                 term.onclosed = () => {};
                 term.close();
-                term.wss.close();
-                extraTtys[term.port] = null;
+                extraTtys[sessionId] = null;
                 term = null;
             };
 
-            extraTtys[port] = term;
-            e.sender.send("ttyspawn-reply", "SUCCESS: "+port);
+            extraTtys[sessionId] = term;
+            e.sender.send("ttyspawn-reply", "SUCCESS: "+sessionId);
         }
     });
 
@@ -348,14 +365,14 @@ app.on('ready', async () => {
 
 app.on('web-contents-created', (e, contents) => {
     // Prevent creating more than one window
-    contents.on('new-window', (e, url) => {
-        e.preventDefault();
-        shell.openExternal(url);
+    contents.setWindowOpenHandler(({url: targetUrl}) => {
+        shell.openExternal(targetUrl);
+        return {action: "deny"};
     });
 
     // Prevent loading something else than the UI
-    contents.on('will-navigate', (e, url) => {
-        if (url !== contents.getURL()) e.preventDefault();
+    contents.on('will-navigate', (e, navUrl) => {
+        if (navUrl !== contents.getURL()) e.preventDefault();
     });
 });
 
@@ -365,11 +382,15 @@ app.on('window-all-closed', () => {
 });
 
 app.on('before-quit', () => {
-    tty.close();
-    Object.keys(extraTtys).forEach(key => {
-        if (extraTtys[key] !== null) {
-            extraTtys[key].close();
-        }
-    });
+    if (tty) {
+        tty.close();
+    }
+    if (extraTtys) {
+        Object.keys(extraTtys).forEach(key => {
+            if (extraTtys[key] !== null) {
+                extraTtys[key].close();
+            }
+        });
+    }
     signale.complete("Shutting down...");
 });

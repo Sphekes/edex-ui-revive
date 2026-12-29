@@ -3,18 +3,21 @@ class Terminal {
         if (opts.role === "client") {
             if (!opts.parentId) throw "Missing options";
 
-            this.xTerm = require("xterm").Terminal;
-            const {AttachAddon} = require("xterm-addon-attach");
-            const {FitAddon} = require("xterm-addon-fit");
-            const {LigaturesAddon} = require("xterm-addon-ligatures");
-            const {WebglAddon} = require("xterm-addon-webgl");
-            this.Ipc = require("electron").ipcRenderer;
+            const electron = require("electron");
+            this.xTerm = require("@xterm/xterm").Terminal;
+            const {FitAddon} = require("@xterm/addon-fit");
+            const {LigaturesAddon} = require("@xterm/addon-ligatures");
+            const {WebglAddon} = require("@xterm/addon-webgl");
+            this.Ipc = electron.ipcRenderer;
 
-            this.port = opts.port || 3000;
+            this.sessionId = (opts.sessionId !== undefined) ? opts.sessionId : 0;
             this.cwd = "";
             this.oncwdchange = () => {};
+            this._disposed = false;
+            this.lastRefit = Date.now();
 
             this._sendSizeToServer = () => {
+                if (this._disposed) return;
                 let cols = this.term.cols.toString();
                 let rows = this.term.rows.toString();
                 while (cols.length < 3) {
@@ -23,7 +26,7 @@ class Terminal {
                 while (rows.length < 3) {
                     rows = "0"+rows;
                 }
-                this.Ipc.send("terminal_channel-"+this.port, "Resize", cols, rows);
+                this.Ipc.send("terminal:resize", this.sessionId, cols, rows);
             };
 
             // Support for custom color filters on the terminal - see #483
@@ -100,7 +103,7 @@ class Terminal {
             this.term = new this.xTerm({
                 cols: 80,
                 rows: 24,
-                cursorBlink: window.theme.terminal.cursorBlink || true,
+                cursorBlink: (window.theme.terminal.cursorBlink !== undefined) ? window.theme.terminal.cursorBlink : true,
                 cursorStyle: window.theme.terminal.cursorStyle || "block",
                 allowTransparency: window.theme.terminal.allowTransparency || false,
                 fontFamily: window.theme.terminal.fontFamily || "Fira Mono",
@@ -110,13 +113,12 @@ class Terminal {
                 letterSpacing: window.theme.terminal.letterSpacing || 0,
                 lineHeight: window.theme.terminal.lineHeight || 1,
                 scrollback: 1500,
-                bellStyle: "none",
                 theme: {
                     foreground: window.theme.terminal.foreground,
                     background: window.theme.terminal.background,
                     cursor: window.theme.terminal.cursor,
                     cursorAccent: window.theme.terminal.cursorAccent,
-                    selection: window.theme.terminal.selection,
+                    selectionBackground: window.theme.terminal.selectionBackground || window.theme.terminal.selection,
                     black: window.theme.colors.black || colorify("#2e3436", themeColor),
                     red: window.theme.colors.red || colorify("#cc0000", themeColor),
                     green: window.theme.colors.green || colorify("#4e9a06", themeColor),
@@ -135,29 +137,87 @@ class Terminal {
                     brightWhite: window.theme.colors.brightWhite || colorify("#eeeeec", themeColor)
                 }
             });
+
             let fitAddon = new FitAddon();
             this.term.loadAddon(fitAddon);
-            this.term.open(document.getElementById(opts.parentId));
-            this.term.loadAddon(new WebglAddon());
-            let ligaturesAddon = new LigaturesAddon();
-            this.term.loadAddon(ligaturesAddon);
+
+            let parent = document.getElementById(opts.parentId);
+            this.term.open(parent);
+
+            this._webglAddon = null;
+            try {
+                const webglAddon = new WebglAddon();
+                if (typeof webglAddon.onContextLoss === "function") {
+                    webglAddon.onContextLoss(() => {
+                        console.warn("Terminal WebGL context lost, falling back to default renderer.");
+                        if (this._webglAddon) {
+                            this._webglAddon.dispose();
+                            this._webglAddon = null;
+                        }
+                    });
+                }
+                this.term.loadAddon(webglAddon);
+                this._webglAddon = webglAddon;
+            } catch (e) {
+                console.warn("WebGL terminal renderer unavailable, using default renderer:", e);
+            }
+
+            try {
+                let ligaturesAddon = new LigaturesAddon();
+                this.term.loadAddon(ligaturesAddon);
+            } catch (e) {
+                console.warn("Ligatures addon failed to load:", e);
+            }
+
             this.term.attachCustomKeyEventHandler(e => {
                 window.keyboard.keydownHandler(e);
                 return true;
             });
             // Prevent soft-keyboard on touch devices #733
-            document.querySelectorAll('.xterm-helper-textarea').forEach(textarea => textarea.setAttribute('readonly', 'readonly'))
+            document.querySelectorAll('.xterm-helper-textarea').forEach(textarea => textarea.setAttribute('readonly', 'readonly'));
             this.term.focus();
 
-            this.Ipc.send("terminal_channel-"+this.port, "Renderer startup");
-            this.Ipc.on("terminal_channel-"+this.port, (e, ...args) => {
-                switch(args[0]) {
+            this.lastSoundFX = Date.now();
+            this._dataChannel = "terminal:data:" + this.sessionId;
+            this._metaChannel = "terminal:meta:" + this.sessionId;
+            this._exitChannel = "terminal:exit:" + this.sessionId;
+
+            this._onIpcData = (e, data) => {
+                if (this._disposed) return;
+                this.term.write(data);
+
+                let d = Date.now();
+                if (d - this.lastSoundFX > 30) {
+                    if (window.passwordMode == "false") {
+                        window.audioManager.stdout.play();
+                    }
+                    this.lastSoundFX = d;
+                }
+                if (d - this.lastRefit > 10000) {
+                    this.fit();
+                }
+
+                // See #397
+                if (!window.settings.experimentalGlobeFeatures || !window.mods || !window.mods.globe) return;
+                if (typeof data !== "string") return;
+                let ips = data.match(/((25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\.){3}(25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)/g);
+                if (ips !== null && ips.length >= 1) {
+                    ips = ips.filter((val, index, self) => { return self.indexOf(val) === index; });
+                    ips.forEach(ip => {
+                        window.mods.globe.addTemporaryConnectedMarker(ip);
+                    });
+                }
+            };
+
+            this._onIpcMeta = (e, ...args) => {
+                if (this._disposed) return;
+                switch (args[0]) {
                     case "New cwd":
                         this.cwd = args[1];
                         this.oncwdchange(this.cwd);
                         break;
                     case "Fallback cwd":
-                        this.cwd = "FALLBACK |-- "+args[1];
+                        this.cwd = "FALLBACK |-- " + args[1];
                         this.oncwdchange(this.cwd);
                         break;
                     case "New process":
@@ -168,52 +228,34 @@ class Terminal {
                     default:
                         return;
                 }
+            };
+
+            this._onIpcExit = (e, code, signal) => {
+                if (this._disposed) return;
+                if (this.onclose) {
+                    this.onclose({ code, signal });
+                }
+            };
+
+            this.Ipc.on(this._dataChannel, this._onIpcData);
+            this.Ipc.on(this._metaChannel, this._onIpcMeta);
+            this.Ipc.on(this._exitChannel, this._onIpcExit);
+
+            this._inputDisposable = this.term.onData(data => {
+                if (!this._disposed) {
+                    this.Ipc.send("terminal:input", this.sessionId, data);
+                }
             });
+            this._binaryDisposable = this.term.onBinary(data => {
+                if (!this._disposed) {
+                    this.Ipc.send("terminal:input", this.sessionId, data);
+                }
+            });
+
             this.resendCWD = () => {
                 this.oncwdchange(this.cwd || null);
             };
 
-            let sockHost = opts.host || "127.0.0.1";
-            let sockPort = this.port;
-
-            this.socket = new WebSocket("ws://"+sockHost+":"+sockPort);
-            this.socket.onopen = () => {
-                let attachAddon = new AttachAddon(this.socket);
-                this.term.loadAddon(attachAddon);
-                this.fit();
-            };
-            this.socket.onerror = e => {throw JSON.stringify(e)};
-            this.socket.onclose = e => {
-                if (this.onclose) {
-                    this.onclose(e);
-                }
-            };
-
-            this.lastSoundFX = Date.now();
-            this.socket.addEventListener("message", e => {
-                let d = Date.now();
-
-                if (d - this.lastSoundFX > 30) {
-                    if(window.passwordMode == "false")
-                        window.audioManager.stdout.play();
-                    this.lastSoundFX = d;
-                }
-                if (d - this.lastRefit > 10000) {
-                    this.fit();
-                }
-
-                // See #397
-                if (!window.settings.experimentalGlobeFeatures) return;
-                let ips = e.data.match(/((25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)\.){3}(25[0-5]|2[0-4][0-9]|[01]?[0-9][0-9]?)/g);
-                if (ips !== null && ips.length >= 1) {
-                    ips = ips.filter((val, index, self) => { return self.indexOf(val) === index; });
-                    ips.forEach(ip => {
-                        window.mods.globe.addTemporaryConnectedMarker(ip);
-                    });
-                }
-            });
-
-            let parent = document.getElementById(opts.parentId);
             parent.addEventListener("wheel", e => {
                 this.term.scrollLines(Math.round(e.deltaY/10));
             });
@@ -229,23 +271,29 @@ class Terminal {
                     this.term.scrollLines(-Math.round(deltaY/10));
                 }
             });
-            parent.addEventListener("touchend", e => {
-                this._lastTouch = null;
+            parent.addEventListener("touchend", () => {
+                this._lastTouchY = null;
             });
-            parent.addEventListener("touchcancel", e => {
-                this._lastTouch = null;
+            parent.addEventListener("touchcancel", () => {
+                this._lastTouchY = null;
             });
 
-            document.querySelector(".xterm-helper-textarea").addEventListener("keydown", e => {
-                if (e.key === "F11" && window.settings.allowWindowed) {
-                    e.preventDefault();
-                    window.toggleFullScreen();
-                }
-            });
+            const helperTextarea = parent.querySelector(".xterm-helper-textarea");
+            if (helperTextarea) {
+                helperTextarea.addEventListener("keydown", e => {
+                    if (e.key === "F11" && window.settings.allowWindowed) {
+                        e.preventDefault();
+                        window.toggleFullScreen();
+                    }
+                });
+            }
 
             this.fit = () => {
+                if (this._disposed) return;
                 this.lastRefit = Date.now();
-                let {cols, rows} = fitAddon.proposeDimensions();
+                const dims = fitAddon.proposeDimensions();
+                if (!dims || !dims.cols || !dims.rows) return;
+                let {cols, rows} = dims;
 
                 // Apply custom fixes based on screen ratio, see #302
                 let w = screen.width;
@@ -259,13 +307,12 @@ class Terminal {
                 let d = gcd(w, h);
 
                 if (d === 100) { y = 1; x = 3;}
-                // if (d === 120) y = 1;
                 if (d === 256) x = 2;
 
                 if (window.settings.termFontSize < 15) y = y - 1;
 
-                cols = cols+x;
-                rows = rows+y;
+                cols = Math.max(1, cols + x);
+                rows = Math.max(1, rows + y);
 
                 if (this.term.cols !== cols || this.term.rows !== rows) {
                     this.resize(cols, rows);
@@ -273,16 +320,21 @@ class Terminal {
             };
 
             this.resize = (cols, rows) => {
+                if (this._disposed) return;
                 this.term.resize(cols, rows);
                 this._sendSizeToServer();
             };
 
             this.write = cmd => {
-                this.socket.send(cmd);
+                if (!this._disposed) {
+                    this.Ipc.send("terminal:input", this.sessionId, cmd);
+                }
             };
 
             this.writelr = cmd => {
-                this.socket.send(cmd+"\r");
+                if (!this._disposed) {
+                    this.Ipc.send("terminal:input", this.sessionId, cmd + "\r");
+                }
             };
 
             this.clipboard = {
@@ -293,31 +345,56 @@ class Terminal {
                     this.clipboard.didCopy = true;
                 },
                 paste: () => {
-                    this.write(remote.clipboard.readText());
+                    this.write(electron.clipboard.readText());
                     this.clipboard.didCopy = false;
                 },
                 didCopy: false
             };
 
+            this.dispose = () => {
+                if (this._disposed) return;
+                this._disposed = true;
+                this.Ipc.removeListener(this._dataChannel, this._onIpcData);
+                this.Ipc.removeListener(this._metaChannel, this._onIpcMeta);
+                this.Ipc.removeListener(this._exitChannel, this._onIpcExit);
+                if (this._inputDisposable) this._inputDisposable.dispose();
+                if (this._binaryDisposable) this._binaryDisposable.dispose();
+                if (this._webglAddon) {
+                    this._webglAddon.dispose();
+                    this._webglAddon = null;
+                }
+                if (this.sessionId > 0) {
+                    this.Ipc.send("terminal:detach", this.sessionId);
+                }
+                this.term.dispose();
+            };
+
+            this.Ipc.send("terminal:attach", this.sessionId);
+            this.fit();
+
         } else if (opts.role === "server") {
 
             this.Pty = require("node-pty");
-            this.Websocket = require("ws").Server;
             this.Ipc = require("electron").ipcMain;
 
             this.renderer = null;
-            this.port = opts.port || 3000;
+            this.sessionId = (opts.sessionId !== undefined) ? opts.sessionId : 0;
+            this._pendingOutput = "";
+            this._dataChannel = "terminal:data:" + this.sessionId;
+            this._metaChannel = "terminal:meta:" + this.sessionId;
+            this._exitChannel = "terminal:exit:" + this.sessionId;
 
             this._closed = false;
+            this._ipcCleaned = false;
             this.onclosed = () => {};
             this.onopened = () => {};
-            this.onresize = () => {};
+            this.onresized = () => {};
             this.ondisconnected = () => {};
 
             this._disableCWDtracking = false;
             this._getTtyCWD = tty => {
                 return new Promise((resolve, reject) => {
-                    let pid = tty._pid;
+                    let pid = tty.pid || tty._pid;
                     switch(require("os").type()) {
                         case "Linux":
                             require("fs").readlink(`/proc/${pid}/cwd`, (e, cwd) => {
@@ -344,7 +421,7 @@ class Terminal {
             };
             this._getTtyProcess = tty => {
                 return new Promise((resolve, reject) => {
-                    let pid = tty._pid;
+                    let pid = tty.pid || tty._pid;
                     switch(require("os").type()) {
                         case "Linux":
                         case "Darwin":
@@ -364,41 +441,46 @@ class Terminal {
             this._nextTickUpdateTtyCWD = false;
             this._nextTickUpdateProcess = false;
             this._tick = setInterval(() => {
+                if (this._closed) return;
                 if (this._nextTickUpdateTtyCWD && this._disableCWDtracking === false) {
                     this._nextTickUpdateTtyCWD = false;
                     this._getTtyCWD(this.tty).then(cwd => {
-                        if (this.tty._cwd === cwd) return;
+                        if (this._closed || this.tty._cwd === cwd) return;
                         this.tty._cwd = cwd;
-                        if (this.renderer) {
-                            this.renderer.send("terminal_channel-"+this.port, "New cwd", cwd);
+                        if (this.renderer && !this.renderer.isDestroyed()) {
+                            this.renderer.send(this._metaChannel, "New cwd", cwd);
                         }
                     }).catch(e => {
                         if (!this._closed) {
                             console.log("Error while tracking TTY working directory: ", e);
                             this._disableCWDtracking = true;
                             try {
-                                this.renderer.send("terminal_channel-"+this.port, "Fallback cwd", opts.cwd || process.env.PWD);
-                            } catch(e) {
+                                if (this.renderer && !this.renderer.isDestroyed()) {
+                                    this.renderer.send(this._metaChannel, "Fallback cwd", opts.cwd || process.env.PWD);
+                                }
+                            } catch(err) {
                                 // renderer closed
                             }
                         }
                     });
                 }
 
-                if (this.renderer && this._nextTickUpdateProcess) {
+                if (this.renderer && !this.renderer.isDestroyed() && this._nextTickUpdateProcess) {
                     this._nextTickUpdateProcess = false;
-                    this._getTtyProcess(this.tty).then(process => {
-                        if (this.tty._process === process) return;
-                        this.tty._process = process;
-                        if (this.renderer) {
-                            this.renderer.send("terminal_channel-"+this.port, "New process", process);
+                    this._getTtyProcess(this.tty).then(processName => {
+                        if (this._closed || this.tty._process === processName) return;
+                        this.tty._process = processName;
+                        if (this.renderer && !this.renderer.isDestroyed()) {
+                            this.renderer.send(this._metaChannel, "New process", processName);
                         }
                     }).catch(e => {
                         if (!this._closed) {
                             console.log("Error while retrieving TTY subprocess: ", e);
                             try {
-                                this.renderer.send("terminal_channel-"+this.port, "New process", "");
-                            } catch(e) {
+                                if (this.renderer && !this.renderer.isDestroyed()) {
+                                    this.renderer.send(this._metaChannel, "New process", "");
+                                }
+                            } catch(err) {
                                 // renderer closed
                             }
                         }
@@ -414,69 +496,118 @@ class Terminal {
                 env: opts.env || process.env
             });
 
-            this.tty.onExit((code, signal) => {
+            this.tty.onData(data => {
+                if (this._closed) return;
+                this._nextTickUpdateTtyCWD = true;
+                this._nextTickUpdateProcess = true;
+                if (this.renderer && !this.renderer.isDestroyed()) {
+                    try {
+                        this.renderer.send(this._dataChannel, data);
+                    } catch (e) {
+                        // Renderer closed
+                    }
+                } else {
+                    this._pendingOutput += data;
+                    if (this._pendingOutput.length > 65536) {
+                        this._pendingOutput = this._pendingOutput.slice(-65536);
+                    }
+                }
+            });
+
+            this._onAttach = (e, sid) => {
+                if (sid !== this.sessionId || this._closed) return;
+                this.renderer = e.sender;
+                if (this._pendingOutput.length > 0) {
+                    const buffered = this._pendingOutput;
+                    this._pendingOutput = "";
+                    try {
+                        if (!this.renderer.isDestroyed()) {
+                            this.renderer.send(this._dataChannel, buffered);
+                        }
+                    } catch (err) {
+                        // Renderer closed
+                    }
+                }
+                if (!this._disableCWDtracking && this.tty._cwd) {
+                    this.renderer.send(this._metaChannel, "New cwd", this.tty._cwd);
+                }
+                if (this._disableCWDtracking) {
+                    this.renderer.send(this._metaChannel, "Fallback cwd", opts.cwd || process.env.PWD);
+                }
+                this.onopened(this.tty.pid || this.tty._pid);
+            };
+
+            this._onInput = (e, sid, data) => {
+                if (sid !== this.sessionId || this._closed) return;
+                if (typeof data === "string") {
+                    this.tty.write(data);
+                }
+            };
+
+            this._onResize = (e, sid, cols, rows) => {
+                if (sid !== this.sessionId || this._closed) return;
+                const c = Math.floor(Number(cols));
+                const r = Math.floor(Number(rows));
+                if (!Number.isFinite(c) || !Number.isFinite(r) || c < 1 || r < 1) return;
+                try {
+                    this.tty.resize(c, r);
+                } catch (error) {
+                    // Keep going, it'll work anyways.
+                }
+                this.onresized(c, r);
+            };
+
+            this._onDetach = (e, sid) => {
+                if (sid !== this.sessionId || this._closed) return;
+                this.renderer = null;
+                this.ondisconnected();
+            };
+
+            this._cleanupIpc = () => {
+                if (this._ipcCleaned) return;
+                this._ipcCleaned = true;
+                this.Ipc.removeListener("terminal:attach", this._onAttach);
+                this.Ipc.removeListener("terminal:input", this._onInput);
+                this.Ipc.removeListener("terminal:resize", this._onResize);
+                this.Ipc.removeListener("terminal:detach", this._onDetach);
+            };
+
+            this.Ipc.on("terminal:attach", this._onAttach);
+            this.Ipc.on("terminal:input", this._onInput);
+            this.Ipc.on("terminal:resize", this._onResize);
+            this.Ipc.on("terminal:detach", this._onDetach);
+
+            this.tty.onExit((evt) => {
+                const code = (evt && typeof evt === "object") ? evt.exitCode : evt;
+                const signal = (evt && typeof evt === "object") ? evt.signal : undefined;
+                if (this._closed) return;
                 this._closed = true;
+                clearInterval(this._tick);
+                this._cleanupIpc();
+                if (this.renderer && !this.renderer.isDestroyed()) {
+                    try {
+                        this.renderer.send(this._exitChannel, code, signal);
+                    } catch (e) {
+                        // Renderer closed
+                    }
+                }
                 this.onclosed(code, signal);
             });
 
-            this.wss = new this.Websocket({
-                port: this.port,
-                clientTracking: true,
-                verifyClient: info => {
-                    if (this.wss.clients.length >= 1) {
-                        return false;
-                    } else {
-                        return true;
-                    }
-                }
-            });
-            this.Ipc.on("terminal_channel-"+this.port, (e, ...args) => {
-                switch(args[0]) {
-                    case "Renderer startup":
-                        this.renderer = e.sender;
-                        if (!this._disableCWDtracking && this.tty._cwd) {
-                            this.renderer.send("terminal_channel-"+this.port, "New cwd", this.tty._cwd);
-                        }
-                        if (this._disableCWDtracking) {
-                            this.renderer.send("terminal_channel-"+this.port, "Fallback cwd", opts.cwd || process.env.PWD);
-                        }
-                        break;
-                    case "Resize":
-                        let cols = args[1];
-                        let rows = args[2];
-                        try {
-                            this.tty.resize(Number(cols), Number(rows));
-                        } catch (error) {
-                            //Keep going, it'll work anyways.
-                        }
-                        this.onresized(cols, rows);
-                        break;
-                    default:
-                        return;
-                }
-            });
-            this.wss.on("connection", ws => {
-                this.onopened(this.tty._pid);
-                ws.on("close", (code, reason) => {
-                    this.ondisconnected(code, reason);
-                });
-                ws.on("message", msg => {
-                    this.tty.write(msg);
-                });
-                this.tty.onData(data => {
-                    this._nextTickUpdateTtyCWD = true;
-                    this._nextTickUpdateProcess = true;
-                    try {
-                        ws.send(data);
-                    } catch (e) {
-                        // Websocket closed
-                    }
-                });
-            });
+            this.detachRenderer = () => {
+                this.renderer = null;
+            };
 
             this.close = () => {
-                this.tty.kill();
+                if (this._closed) return;
                 this._closed = true;
+                clearInterval(this._tick);
+                this._cleanupIpc();
+                try {
+                    this.tty.kill();
+                } catch (e) {
+                    // Process already exited
+                }
             };
         } else {
             throw "Unknown purpose";
