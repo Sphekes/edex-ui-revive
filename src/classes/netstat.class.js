@@ -27,6 +27,11 @@ class Netstat {
         this.offline = false;
         this.lastconn = {finished: false}; // Prevent geoip lookup attempt until maxminddb is loaded
         this.iface = null;
+        this.internalIPv4 = null;
+        this.ipinfo = {
+            ip: null,
+            geo: null
+        };
         this.failedAttempts = {};
         this.runsBeforeGeoIPUpdate = 0;
 
@@ -64,10 +69,21 @@ class Netstat {
         window.si.networkInterfaces().then(async data => {
             let offline = false;
 
+            if (!Array.isArray(data) || data.length === 0) {
+                this.iface = null;
+                this.offline = true;
+                document.getElementById("mod_netstat_iname").innerText = "Interface: (offline)";
+                document.querySelector("#mod_netstat_innercontainer > div:first-child > h2").innerHTML = "OFFLINE";
+                document.querySelector("#mod_netstat_innercontainer > div:nth-child(2) > h2").innerHTML = "--.--.--.--";
+                document.querySelector("#mod_netstat_innercontainer > div:nth-child(3) > h2").innerHTML = "--ms";
+                return;
+            }
+
             let net = data[0];
             let netID = 0;
+            const useBoundLocal = typeof window.settings.iface === "string" && window.settings.iface.length > 0;
 
-            if (typeof window.settings.iface === "string") {
+            if (useBoundLocal) {
                 while (net.iface !== window.settings.iface) {
                     netID++;
                     if (data[netID]) {
@@ -79,9 +95,8 @@ class Netstat {
                     }
                 }
             } else {
-                // Find the first external, IPv4 connected networkInterface that has a MAC address set
-
-                while (net.operstate !== "up" || net.internal === true || net.ip4 === "" || net.mac === "") {
+                // Find the first external, IPv4 connected networkInterface (allow virtual/TUN interfaces without MAC)
+                while (net.operstate !== "up" || net.internal === true || net.ip4 === "") {
                     netID++;
                     if (data[netID]) {
                         net = data[netID];
@@ -94,7 +109,7 @@ class Netstat {
                         document.querySelector("#mod_netstat_innercontainer > div:first-child > h2").innerHTML = "OFFLINE";
                         document.querySelector("#mod_netstat_innercontainer > div:nth-child(2) > h2").innerHTML = "--.--.--.--";
                         document.querySelector("#mod_netstat_innercontainer > div:nth-child(3) > h2").innerHTML = "--ms";
-                        break;
+                        return;
                     }
                 }
             }
@@ -109,7 +124,14 @@ class Netstat {
                 offline = true;
             } else {
                 if (this.runsBeforeGeoIPUpdate === 0 && this.lastconn.finished) {
-                    this.lastconn = require("https").get({host: "myexternalip.com", port: 443, path: "/json", localAddress: net.ip4, agent: this._httpsAgent}, res => {
+                    const ipReqOpts = {
+                        host: "myexternalip.com",
+                        port: 443,
+                        path: "/json",
+                        agent: this._httpsAgent
+                    };
+                    if (useBoundLocal) ipReqOpts.localAddress = net.ip4;
+                    this.lastconn = require("https").get(ipReqOpts, res => {
                         let rawData = "";
                         res.on("data", chunk => {
                             rawData += chunk;
@@ -144,7 +166,12 @@ class Netstat {
                     this.runsBeforeGeoIPUpdate = this.runsBeforeGeoIPUpdate - 1;
                 }
 
-                let p = await this.ping(window.settings.pingAddr || "1.1.1.1", 80, net.ip4).catch(() => { offline = true });
+                const pingTarget = window.settings.pingAddr || "1.1.1.1";
+                const pingLocal = useBoundLocal ? net.ip4 : undefined;
+                let p = await this.ping(pingTarget, 80, pingLocal)
+                    .catch(() => this.ping(pingTarget, 443, pingLocal))
+                    .catch(() => (pingLocal ? this.ping(pingTarget, 443) : Promise.reject()))
+                    .catch(() => { offline = true; });
 
                 this.offline = offline;
                 if (offline) {
@@ -162,13 +189,14 @@ class Netstat {
         return new Promise((resolve, reject) => {
             let s = new require("net").Socket();
             let start = process.hrtime();
-
-            s.connect({
+            const connOpts = {
                 port,
                 host: target,
-                localAddress: local,
                 family: 4
-            }, () => {
+            };
+            if (local) connOpts.localAddress = local;
+
+            s.connect(connOpts, () => {
                 let time_arr = process.hrtime(start);
                 let time = (time_arr[0] * 1e9 + time_arr[1]) / 1e6;
                 resolve(time);
