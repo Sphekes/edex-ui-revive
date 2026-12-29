@@ -171,24 +171,18 @@ fs.writeFileSync(versionHistoryPath, JSON.stringify(versionHistory, 0, 2), {enco
 function createWindow(settings) {
     signale.info("Creating window...");
 
-    let display;
-    if (!isNaN(settings.monitor)) {
-        display = electron.screen.getAllDisplays()[settings.monitor] || electron.screen.getPrimaryDisplay();
-    } else {
-        display = electron.screen.getPrimaryDisplay();
-    }
-    let {x, y, width, height} = (display && display.bounds) ? display.bounds : {x: 0, y: 0, width: 1280, height: 720};
-    width++; height++;
-    win = new BrowserWindow({
+    const isWayland = process.platform === "linux" && Boolean(process.env.WAYLAND_DISPLAY || process.env.XDG_SESSION_TYPE === "wayland");
+    const lastWindowState = fs.existsSync(lastWindowStateFile) ? require(lastWindowStateFile) : {useFullscreen: true};
+    const startFullscreen = (settings.allowWindowed && lastWindowState.useFullscreen === false)
+        ? false
+        : (settings.forceFullscreen !== false);
+
+    let winOpts = {
         title: "eDEX-UI",
-        x,
-        y,
-        width,
-        height,
         show: false,
         resizable: true,
-        movable: settings.allowWindowed || false,
-        fullscreen: settings.forceFullscreen || false,
+        movable: isWayland ? true : (settings.allowWindowed || false),
+        fullscreen: isWayland ? startFullscreen : (settings.forceFullscreen || false),
         autoHideMenuBar: true,
         frame: settings.allowWindowed || false,
         backgroundColor: '#000000',
@@ -202,7 +196,28 @@ function createWindow(settings) {
             allowRunningInsecureContent: false,
             experimentalFeatures: settings.experimentalFeatures || false
         }
-    });
+    };
+
+    if (isWayland) {
+        // Let the Wayland compositor pick the target output and expand to its full size
+        winOpts.width = 1280;
+        winOpts.height = 720;
+    } else {
+        let display;
+        if (!isNaN(settings.monitor)) {
+            display = electron.screen.getAllDisplays()[settings.monitor] || electron.screen.getPrimaryDisplay();
+        } else {
+            display = electron.screen.getPrimaryDisplay();
+        }
+        let {x, y, width, height} = (display && display.bounds) ? display.bounds : {x: 0, y: 0, width: 1280, height: 720};
+        width++; height++;
+        winOpts.x = x;
+        winOpts.y = y;
+        winOpts.width = width;
+        winOpts.height = height;
+    }
+
+    win = new BrowserWindow(winOpts);
 
     require("@electron/remote/main").enable(win.webContents);
 
@@ -231,10 +246,12 @@ function createWindow(settings) {
 
     signale.complete("Frontend window created!");
     win.show();
-    if (!settings.allowWindowed) {
-        win.setResizable(false);
-    } else if (!require(lastWindowStateFile)["useFullscreen"]) {
-        win.setFullScreen(false);
+    if (!isWayland) {
+        if (!settings.allowWindowed) {
+            win.setResizable(false);
+        } else if (!lastWindowState.useFullscreen) {
+            win.setFullScreen(false);
+        }
     }
 
     signale.watch("Waiting for frontend connection...");
