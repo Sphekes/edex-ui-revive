@@ -48,12 +48,16 @@ class Netstat {
         let geolite2 = require("geolite2-redist");
         let maxmind = require("maxmind");
         geolite2.downloadDbs(require("path").join(require("@electron/remote").app.getPath("userData"), "geoIPcache")).then(() => {
-           geolite2.open('GeoLite2-City', path => {
+            return geolite2.open('GeoLite2-City', path => {
                 return maxmind.open(path);
-            }).catch(e => {throw e}).then(lookup => {
-                this.geoLookup = lookup;
-                this.lastconn.finished = true;
             });
+        }).then(lookup => {
+            this.geoLookup = lookup;
+            this.lastconn.finished = true;
+        }).catch(e => {
+            const electron = require("electron");
+            electron.ipcRenderer.send("log", "note", `NetStat: GeoIP database unavailable (${e.message || e})`);
+            this.lastconn.finished = true;
         });
     }
     updateInfo() {
@@ -113,9 +117,10 @@ class Netstat {
                         res.on("end", () => {
                             try {
                                 let data = JSON.parse(rawData);
+                                const loc = this.geoLookup.get(data.ip);
                                 this.ipinfo = {
                                     ip: data.ip,
-                                    geo: this.geoLookup.get(data.ip).location
+                                    geo: (loc && loc.location) ? loc.location : null
                                 };
 
                                 let ip = this.ipinfo.ip;

@@ -88,8 +88,8 @@ class LocationGlobe {
                 } catch {
                     // do nothing
                 }
-                let geo = (data !== null ? data.location : {});
-                if (geo.latitude && geo.longitude) {
+                let geo = (data && data.location) ? data.location : null;
+                if (geo && geo.latitude && geo.longitude) {
                     const lat = Number(geo.latitude);
                     const lon = Number(geo.longitude);
                     window.mods.globe.conns.push({
@@ -140,9 +140,10 @@ class LocationGlobe {
         this.globe.addMarker(randomLat - 20, randomLong + 150, '', true);
     }
     addTemporaryConnectedMarker(ip) {
+        if (!this.globe || !window.mods.netstat.geoLookup) return;
         let data = window.mods.netstat.geoLookup.get(ip);
-        let geo = (data !== null ? data.location : {});
-        if (geo.latitude && geo.longitude) {
+        let geo = (data && data.location) ? data.location : null;
+        if (geo && geo.latitude && geo.longitude) {
             const lat = Number(geo.latitude);
             const lon = Number(geo.longitude);
 
@@ -190,7 +191,13 @@ class LocationGlobe {
         }
     }
     async updateConOnlineConnection() {
-        let newgeo = window.mods.netstat.ipinfo.geo;
+        if (!this.globe || !window.mods.netstat.ipinfo || !window.mods.netstat.ipinfo.geo) {
+            throw new Error("GeoIP location unavailable");
+        }
+        let newgeo = Object.assign({}, window.mods.netstat.ipinfo.geo);
+        if (typeof newgeo.latitude !== "number" || typeof newgeo.longitude !== "number") {
+            throw new Error("GeoIP coordinates unavailable");
+        }
         newgeo.latitude = Math.round(newgeo.latitude*10000)/10000;
         newgeo.longitude = Math.round(newgeo.longitude*10000)/10000;
 
