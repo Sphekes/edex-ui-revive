@@ -1044,49 +1044,142 @@ window.useAppShortcut = action => {
     }
 };
 
-// Global keyboard shortcuts
-const globalShortcut = remote.globalShortcut;
-globalShortcut.unregisterAll();
+// In-window keyboard shortcuts (replaces remote.globalShortcut to avoid Wayland portal focus loss)
+function parseShortcutTrigger(trigger) {
+    if (typeof trigger !== "string" || !trigger.trim()) return null;
+    const spec = { ctrl: false, shift: false, alt: false, meta: false, code: null, key: null };
+    const parts = trigger.split("+").map(p => p.trim()).filter(Boolean);
+    const isMac = process.platform === "darwin";
 
-window.registerKeyboardShortcuts = () => {
-    window.shortcuts.forEach(cut => {
-        if (!cut.enabled) return;
-
-        if (cut.type === "app") {
-            if (cut.action === "TAB_X") {
-                for (let i = 1; i <= 5; i++) {
-                    let trigger = cut.trigger.replace("X", i);
-                    let dfn = () => { window.useAppShortcut(`TAB_${i}`) };
-                    globalShortcut.register(trigger, dfn);
-                }
-            } else {
-                globalShortcut.register(cut.trigger, () => {
-                    window.useAppShortcut(cut.action);
-                });
-            }
-        } else if (cut.type === "shell") {
-            globalShortcut.register(cut.trigger, () => {
-                let fn = (cut.linebreak) ? "writelr" : "write";
-                window.term[window.currentTerm][fn](cut.action);
-            });
+    for (const part of parts) {
+        const lower = part.toLowerCase();
+        if (lower === "ctrl" || lower === "control") {
+            spec.ctrl = true;
+        } else if (lower === "commandorcontrol" || lower === "cmdorctrl") {
+            if (isMac) spec.meta = true;
+            else spec.ctrl = true;
+        } else if (lower === "shift") {
+            spec.shift = true;
+        } else if (lower === "alt" || lower === "option") {
+            spec.alt = true;
+        } else if (lower === "meta" || lower === "super" || lower === "cmd" || lower === "command") {
+            spec.meta = true;
+        } else if (/^[a-z]$/i.test(part)) {
+            spec.code = `Key${part.toUpperCase()}`;
+            spec.key = lower;
+        } else if (/^[0-9]$/.test(part)) {
+            spec.code = `Digit${part}`;
+            spec.key = part;
+        } else if (/^f([1-9]|1[0-2])$/i.test(part)) {
+            spec.code = `F${part.slice(1)}`;
+            spec.key = lower;
+        } else if (lower === "tab") {
+            spec.code = "Tab";
+            spec.key = "tab";
+        } else if (lower === "space") {
+            spec.code = "Space";
+            spec.key = " ";
+        } else if (lower === "escape" || lower === "esc") {
+            spec.code = "Escape";
+            spec.key = "escape";
+        } else if (lower === "enter" || lower === "return") {
+            spec.code = "Enter";
+            spec.key = "enter";
+        } else if (lower === "backspace") {
+            spec.code = "Backspace";
+            spec.key = "backspace";
+        } else if (lower === "delete" || lower === "del") {
+            spec.code = "Delete";
+            spec.key = "delete";
+        } else if (lower === "up" || lower === "arrowup") {
+            spec.code = "ArrowUp";
+            spec.key = "arrowup";
+        } else if (lower === "down" || lower === "arrowdown") {
+            spec.code = "ArrowDown";
+            spec.key = "arrowdown";
+        } else if (lower === "left" || lower === "arrowleft") {
+            spec.code = "ArrowLeft";
+            spec.key = "arrowleft";
+        } else if (lower === "right" || lower === "arrowright") {
+            spec.code = "ArrowRight";
+            spec.key = "arrowright";
         } else {
-            console.warn(`${cut.trigger} has unknown type`);
+            spec.key = lower;
         }
-    });
+    }
+
+    if (!spec.key) {
+        console.warn(`Invalid keyboard shortcut trigger: "${trigger}"`);
+        return null;
+    }
+    return spec;
+}
+
+function matchShortcut(e, spec) {
+    if (e.ctrlKey !== spec.ctrl || e.shiftKey !== spec.shift || e.altKey !== spec.alt || e.metaKey !== spec.meta) {
+        return false;
+    }
+    if (spec.code && e.code === spec.code) {
+        return true;
+    }
+    return Boolean(e.key) && e.key.toLowerCase() === spec.key;
+}
+
+window._parsedShortcuts = [];
+window.registerKeyboardShortcuts = () => {
+    const parsed = [];
+    if (Array.isArray(window.shortcuts)) {
+        window.shortcuts.forEach(cut => {
+            if (!cut.enabled) return;
+
+            if (cut.type === "app") {
+                if (cut.action === "TAB_X") {
+                    for (let i = 1; i <= 5; i++) {
+                        const trigger = cut.trigger.replace("X", String(i));
+                        const spec = parseShortcutTrigger(trigger);
+                        if (spec) parsed.push({ spec, type: "app", action: `TAB_${i}` });
+                    }
+                } else {
+                    const spec = parseShortcutTrigger(cut.trigger);
+                    if (spec) parsed.push({ spec, type: "app", action: cut.action });
+                }
+            } else if (cut.type === "shell") {
+                const spec = parseShortcutTrigger(cut.trigger);
+                if (spec) parsed.push({ spec, type: "shell", action: cut.action, linebreak: Boolean(cut.linebreak) });
+            } else {
+                console.warn(`${cut.trigger} has unknown type`);
+            }
+        });
+    }
+    window._parsedShortcuts = parsed;
 };
 window.registerKeyboardShortcuts();
 
-// See #361
-window.addEventListener("focus", () => {
-    window.registerKeyboardShortcuts();
-});
-
-window.addEventListener("blur", () => {
-    globalShortcut.unregisterAll();
-});
+if (!window._shortcutHandlerAttached) {
+    window._shortcutHandlerAttached = true;
+    window.addEventListener("keydown", e => {
+        if (e.isComposing || e.key === "Process" || e.keyCode === 229) return;
+        for (const entry of window._parsedShortcuts) {
+            if (!matchShortcut(e, entry.spec)) continue;
+            e.preventDefault();
+            e.stopPropagation();
+            if (entry.type === "app") {
+                window.useAppShortcut(entry.action);
+            } else if (entry.type === "shell") {
+                const term = window.term && window.term[window.currentTerm];
+                if (term) {
+                    const fn = entry.linebreak ? "writelr" : "write";
+                    term[fn](entry.action);
+                }
+            }
+            return;
+        }
+    }, true);
+}
 
 // Prevent showing menu, exiting fullscreen or app with keyboard shortcuts
 document.addEventListener("keydown", e => {
+    if (e.isComposing || e.key === "Process" || e.keyCode === 229) return;
     if (e.key === "Alt") {
         e.preventDefault();
     }
