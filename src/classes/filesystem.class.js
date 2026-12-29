@@ -561,42 +561,57 @@ class FilesystemDisplay {
             let filetype = mime.lookup(name.split(".")[name.split(".").length - 1]);
             switch (filetype) {
                 case "application/pdf":
-                    let html = `<div>
+                    let html = `<div class="pdf_viewer">
                         <div class="pdf_options">
-                            <button class="zoom_in">
-                                <svg viewBox="0 0 ${this.icons["zoom-in"].width} ${this.icons["zoom-in"].height}" fill="${this.iconcolor}">
-                                    ${this.icons["zoom-in"].svg}
-                                </svg>
-                            </button>
-                            <button class="zoom_out">
-                                <svg viewBox="0 0 ${this.icons["zoom-out"].width} ${this.icons["zoom-out"].height}" fill="${this.iconcolor}">
-                                    ${this.icons["zoom-out"].svg}
-                                </svg>
-                            </button>
-                            <button class="previous_page">
-                                <svg viewBox="0 0 ${this.icons["backwards"].width} ${this.icons["backwards"].height}" fill="${this.iconcolor}">
-                                    ${this.icons["backwards"].svg}
-                                </svg>
-                            </button>
-                            <span>Page: <span class="page_num"/></span><span>/</span> <span class="page_count"></span></span>
-                            <button class="next_page">
-                                <svg viewBox="0 0 ${this.icons["forwards"].width} ${this.icons["forwards"].height}" fill="${this.iconcolor}">
-                                    ${this.icons["forwards"].svg}
-                                </svg>
-                            </button>
+                            <div class="pdf_options_group">
+                                <button class="zoom_out" title="Zoom Out">
+                                    <svg viewBox="0 0 ${this.icons["zoom-out"].width} ${this.icons["zoom-out"].height}" fill="none" stroke="${this.iconcolor}" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+                                        ${this.icons["zoom-out"].svg}
+                                    </svg>
+                                </button>
+                                <span class="pdf_zoom">100%</span>
+                                <button class="zoom_in" title="Zoom In">
+                                    <svg viewBox="0 0 ${this.icons["zoom-in"].width} ${this.icons["zoom-in"].height}" fill="none" stroke="${this.iconcolor}" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+                                        ${this.icons["zoom-in"].svg}
+                                    </svg>
+                                </button>
+                            </div>
+                            <div class="pdf_options_group">
+                                <button class="previous_page" title="Previous Page">
+                                    <svg viewBox="0 0 ${this.icons["backwards"].width} ${this.icons["backwards"].height}" fill="${this.iconcolor}">
+                                        ${this.icons["backwards"].svg}
+                                    </svg>
+                                </button>
+                                <span class="pdf_page_info">Page <span class="page_num">1</span> / <span class="page_count">-</span></span>
+                                <button class="next_page" title="Next Page">
+                                    <svg viewBox="0 0 ${this.icons["forwards"].width} ${this.icons["forwards"].height}" fill="${this.iconcolor}">
+                                        ${this.icons["forwards"].svg}
+                                    </svg>
+                                </button>
+                            </div>
                         </div>
-                        <div class="pdf_container fsDisp_mediaDisp">
-                            <canvas class="pdf_canvas" />
+                        <div class="pdf_container">
+                            <canvas class="pdf_canvas"></canvas>
                         </div>
                     </div>`;
+                    if (window.keyboard) window.keyboard.detach();
+                    let docReader = null;
                     const newModal = new Modal(
                         {
                             type: "custom",
                             title: _escapeHtml(name),
                             html: html
+                        }, () => {
+                            if (docReader && typeof docReader.destroy === "function") {
+                                docReader.destroy();
+                            }
+                            if (window.keyboard) window.keyboard.attach();
+                            if (window.term && window.term[window.currentTerm]) {
+                                window.term[window.currentTerm].term.focus();
+                            }
                         }
                     );
-                    new DocReader(
+                    docReader = new DocReader(
                         {
                             modalId: newModal.id,
                             path: block.path

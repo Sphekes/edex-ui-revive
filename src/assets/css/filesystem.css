@@ -263,26 +263,80 @@ div#fs_space_bar > progress::-webkit-progress-value {
     transition: width .5s cubic-bezier(0.4, 0, 1, 1);
 }
 
+.pdf_viewer {
+    display: flex;
+    flex-direction: column;
+    gap: 1vh;
+    width: 64vw;
+    max-width: 80vw;
+    margin-bottom: 1.2vh;
+}
+
+.pdf_options {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 1.5vh;
+    flex-wrap: wrap;
+}
+
+.pdf_options_group {
+    display: flex;
+    align-items: center;
+    gap: 0.8vh;
+}
+
+div.modal_popup .pdf_options button {
+    width: 3.4vh;
+    height: 3.4vh;
+    padding: 0.6vh;
+    margin: 0;
+    border-radius: 0.278vh;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    box-sizing: border-box;
+}
+
+div.modal_popup .pdf_options button:disabled {
+    opacity: 0.35;
+    cursor: default;
+}
+
+div.modal_popup .pdf_options button:disabled:hover {
+    background: transparent;
+}
+
+.pdf_options button svg {
+    width: 100%;
+    height: 100%;
+    display: block;
+}
+
+.pdf_options .pdf_page_info,
+.pdf_options .pdf_zoom {
+    font-size: 1.7vh;
+    font-family: var(--font_mono);
+    margin: 0 0.4vh;
+    white-space: nowrap;
+}
+
 .pdf_container {
-    text-align: center;
-    background: var(--color_light_black);
-    color: rgb(var(--color_r), var(--color_g), var(--color_b));
-    border: 0.15vh solid rgb(var(--color_r), var(--color_g), var(--color_b));
-    padding: 0.4vh 0.2vh;
-    font-size: 1.4vh;
-    resize: none;
+    width: 100%;
+    height: 64vh;
+    max-height: 68vh;
+    box-sizing: border-box;
     overflow: auto;
-    width: 50vw;
-    height: 50vh;
+    display: flex;
+    justify-content: center;
+    align-items: flex-start;
+    background: var(--color_light_black);
+    border: 0.15vh solid rgba(var(--color_r), var(--color_g), var(--color_b), 0.7);
+    padding: 1.2vh;
 }
 
-.pdf_options button {
-    width: 40px;
-    height: 40px;
-    padding: 5px;
-}
-
-.pdf_options span {
-    margin-left: 1.5vh;
-    font-size: 24px;
+.pdf_canvas {
+    display: block;
+    margin: auto;
+    box-shadow: 0 0 1.2vh rgba(0, 0, 0, 0.7);
 }
