@@ -1,42 +1,70 @@
+let _pdfjsLibPromise = null;
+
+async function loadPdfjs() {
+    if (!_pdfjsLibPromise) {
+        const fsPath = require("path");
+        const { pathToFileURL } = require("url");
+        const pdfModuleUrl = pathToFileURL(
+            fsPath.join(__dirname, "node_modules", "pdfjs-dist", "build", "pdf.min.mjs")
+        ).href;
+        const workerModuleUrl = pathToFileURL(
+            fsPath.join(__dirname, "node_modules", "pdfjs-dist", "build", "pdf.worker.min.mjs")
+        ).href;
+
+        _pdfjsLibPromise = import(pdfModuleUrl).then(mod => {
+            mod.GlobalWorkerOptions.workerSrc = workerModuleUrl;
+            return mod;
+        });
+    }
+    return _pdfjsLibPromise;
+}
+
 class DocReader {
     constructor(opts) {
-        pdfjsLib.GlobalWorkerOptions.workerSrc = './node_modules/pdfjs-dist/build/pdf.worker.js';
+        const fs = require("fs");
+        const electron = require("electron");
         const modalElementId = "modal_" + opts.modalId;
-        const path = opts.path;
+        const filePath = opts.path;
         const scale = 1;
-        const canvas = document.getElementById(modalElementId).querySelector(".pdf_canvas");
-        const context = canvas.getContext('2d');
-        const loadingTask = pdfjsLib.getDocument(path);
-        let pdfDoc = null,
-            pageNum = 1,
-            pageRendering = false,
-            pageNumPending = null,
-            zoom = 100
+        const modalEl = document.getElementById(modalElementId);
+        if (!modalEl) return;
+
+        const canvas = modalEl.querySelector(".pdf_canvas");
+        const context = canvas.getContext("2d");
+        let pdfDoc = null;
+        let pageNum = 1;
+        let pageRendering = false;
+        let pageNumPending = null;
+        let zoom = 100;
 
         this.renderPage = (num) => {
+            if (!pdfDoc || !document.getElementById(modalElementId)) return;
             pageRendering = true;
-            loadingTask.promise.then(function (pdf) {
-                pdfDoc.getPage(num).then(function (page) {
-                    const viewport = page.getViewport({ scale: scale });
-                    canvas.height = viewport.height;
-                    canvas.width = viewport.width;
+            pdfDoc.getPage(num).then((page) => {
+                const viewport = page.getViewport({ scale });
+                canvas.height = viewport.height;
+                canvas.width = viewport.width;
 
-                    const renderContext = {
-                        canvasContext: context,
-                        viewport: viewport,
-                    };
-                    const renderTask = page.render(renderContext);
-                    renderTask.promise.then(function () {
-                        pageRendering = false;
-                        if (pageNumPending !== null) {
-                            renderPage(pageNumPending);
-                            pageNumPending = null;
-                        }
-                    });
+                const renderTask = page.render({
+                    canvasContext: context,
+                    viewport
                 });
+                return renderTask.promise;
+            }).then(() => {
+                pageRendering = false;
+                if (pageNumPending !== null) {
+                    const nextNum = pageNumPending;
+                    pageNumPending = null;
+                    this.renderPage(nextNum);
+                }
+            }).catch((err) => {
+                pageRendering = false;
+                electron.ipcRenderer.send("log", "error", `DocReader: Failed to render page ${num}: ${err.message || err}`);
             });
-            document.getElementById(modalElementId).querySelector(".page_num").textContent = num;
-        }
+
+            const pageNumEl = modalEl.querySelector(".page_num");
+            if (pageNumEl) pageNumEl.textContent = num;
+        };
 
         this.queueRenderPage = (num) => {
             if (pageRendering) {
@@ -44,49 +72,54 @@ class DocReader {
             } else {
                 this.renderPage(num);
             }
-        }
+        };
 
         this.onPrevPage = () => {
-            if (pageNum <= 1) {
-                return;
-            }
+            if (!pdfDoc || pageNum <= 1) return;
             pageNum--;
             this.queueRenderPage(pageNum);
-        }
+        };
 
         this.onNextPage = () => {
-            if (pageNum >= pdfDoc.numPages) {
-                return;
-            }
+            if (!pdfDoc || pageNum >= pdfDoc.numPages) return;
             pageNum++;
             this.queueRenderPage(pageNum);
-        }
+        };
 
         this.zoomIn = () => {
-            if (zoom >= 200) {
-                return;
-            }
+            if (zoom >= 200) return;
             zoom = zoom + 10;
             canvas.style.zoom = zoom + "%";
-        }
+        };
 
         this.zoomOut = () => {
-            if (zoom <= 50) {
-                return;
-            }
+            if (zoom <= 50) return;
             zoom = zoom - 10;
             canvas.style.zoom = zoom + "%";
-        }
+        };
 
-        document.getElementById(modalElementId).querySelector(".previous_page").addEventListener('click', this.onPrevPage);
-        document.getElementById(modalElementId).querySelector(".next_page").addEventListener('click', this.onNextPage);
-        document.getElementById(modalElementId).querySelector(".zoom_in").addEventListener('click', this.zoomIn);
-        document.getElementById(modalElementId).querySelector(".zoom_out").addEventListener('click', this.zoomOut);
+        modalEl.querySelector(".previous_page").addEventListener("click", this.onPrevPage);
+        modalEl.querySelector(".next_page").addEventListener("click", this.onNextPage);
+        modalEl.querySelector(".zoom_in").addEventListener("click", this.zoomIn);
+        modalEl.querySelector(".zoom_out").addEventListener("click", this.zoomOut);
 
-        pdfjsLib.getDocument(path).promise.then((pdfDoc_) => {
+        Promise.all([loadPdfjs(), fs.promises.readFile(filePath)]).then(([pdfjsLib, buffer]) => {
+            return pdfjsLib.getDocument({ data: new Uint8Array(buffer) }).promise;
+        }).then((pdfDoc_) => {
+            if (!document.getElementById(modalElementId)) {
+                if (typeof pdfDoc_.destroy === "function") pdfDoc_.destroy();
+                return;
+            }
             pdfDoc = pdfDoc_;
-            document.getElementById(modalElementId).querySelector(".page_count").textContent = pdfDoc.numPages;
+            const pageCountEl = modalEl.querySelector(".page_count");
+            if (pageCountEl) pageCountEl.textContent = pdfDoc.numPages;
             this.renderPage(pageNum);
+        }).catch((err) => {
+            electron.ipcRenderer.send("log", "error", `DocReader: Failed to load PDF (${filePath}): ${err.message || err}`);
+            const container = modalEl.querySelector(".pdf_container");
+            if (container) {
+                container.innerHTML = `<p style="padding: 1em;">Failed to load PDF: ${window._escapeHtml ? window._escapeHtml(String(err.message || err)) : String(err.message || err)}</p>`;
+            }
         });
     }
 }
