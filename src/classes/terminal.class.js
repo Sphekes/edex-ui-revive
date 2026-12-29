@@ -170,11 +170,12 @@ class Terminal {
             }
 
             this.term.attachCustomKeyEventHandler(e => {
+                if (e.isComposing || e.key === "Process" || e.keyCode === 229) {
+                    return true;
+                }
                 window.keyboard.keydownHandler(e);
                 return true;
             });
-            // Prevent soft-keyboard on touch devices #733
-            document.querySelectorAll('.xterm-helper-textarea').forEach(textarea => textarea.setAttribute('readonly', 'readonly'));
             this.term.focus();
 
             this.lastSoundFX = Date.now();

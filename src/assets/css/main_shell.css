@@ -170,12 +170,12 @@ div#main_shell_innercontainer pre#terminal4 {
 }
 
 .xterm .composition-view {
-    background: #000;
-    color: #FFF;
+    background: var(--color_light_black);
+    color: rgb(var(--color_r), var(--color_g), var(--color_b));
     display: none;
     position: absolute;
     white-space: nowrap;
-    z-index: 1;
+    z-index: 10;
 }
 
 .xterm .composition-view.active {

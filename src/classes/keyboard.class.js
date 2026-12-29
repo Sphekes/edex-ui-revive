@@ -256,9 +256,13 @@ class Keyboard {
 
         // Bind actual keyboard actions to on-screen animations (for use without a touchscreen)
         let findKey = e => {
-            // Fix incorrect querySelector error
-            let physkey;
-            (e.key === "\"") ? physkey = `\\"` : physkey = e.key;
+            if (!e || !e.key || e.isComposing || e.key === "Process" || e.keyCode === 229) {
+                return null;
+            }
+            // Escape selector characters safely (also avoids DOMException for Unicode/IME keys)
+            let physkey = (typeof CSS !== "undefined" && typeof CSS.escape === "function")
+                ? CSS.escape(e.key)
+                : e.key.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
 
             // Find basic keys (typically letters, upper and lower-case)
             let key = document.querySelector('div.keyboard_key[data-cmd="'+physkey+'"]');
@@ -281,13 +285,14 @@ class Keyboard {
             if (key === null && e.code === "Enter") key = document.querySelectorAll('div.keyboard_key.keyboard_enter');
 
             // Find "rare" keys (ctrl and alt symbols)
-            if (key === null) key = document.querySelector('div.keyboard_key[data-ctrl_cmd="'+e.key+'"]');
-            if (key === null) key = document.querySelector('div.keyboard_key[data-alt_cmd="'+e.key+'"]');
+            if (key === null) key = document.querySelector('div.keyboard_key[data-ctrl_cmd="'+physkey+'"]');
+            if (key === null) key = document.querySelector('div.keyboard_key[data-alt_cmd="'+physkey+'"]');
 
             return key;
         };
 
         this.keydownHandler = e => {
+            if (e.isComposing || e.key === "Process" || e.keyCode === 229) return;
             // See #330
             if (e.getModifierState("AltGraph") && e.code === "AltRight") {
                 document.querySelector('div.keyboard_key[data-cmd="ESCAPED|-- CTRL: LEFT"]').setAttribute("class", "keyboard_key");
@@ -320,6 +325,7 @@ class Keyboard {
         document.onkeydown = this.keydownHandler;
 
         document.onkeyup = e => {
+            if (e.isComposing || e.key === "Process" || e.keyCode === 229) return;
             // See #330
             if (e.key === "Control" && e.getModifierState("AltGraph")) return;
 
