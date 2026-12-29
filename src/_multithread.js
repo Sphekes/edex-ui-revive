@@ -1,6 +1,6 @@
 const cluster = require("cluster");
 
-if (cluster.isMaster) {
+if (cluster.isPrimary) {
     const electron = require("electron");
     const ipc = electron.ipcMain;
     const signale = require("signale");
@@ -11,7 +11,7 @@ if (cluster.isMaster) {
 
     const si = require("systeminformation");
 
-    cluster.setupMaster({
+    cluster.setupPrimary({
         exec: require("path").join(__dirname, "_multithread.js")
     });
 
@@ -32,7 +32,10 @@ if (cluster.isMaster) {
         let selectedID = lastID+1;
         if (selectedID > numCPUs-1) selectedID = 0;
 
-        cluster.workers[workers[selectedID]].send(JSON.stringify({
+        const worker = cluster.workers[workers[selectedID]];
+        if (!worker) return;
+
+        worker.send(JSON.stringify({
             id,
             type,
             arg
@@ -50,9 +53,11 @@ if (cluster.isMaster) {
 
         if (args.length > 1 || workers.length <= 0) {
             si[type](...args).then(res => {
-                if (e.sender) {
+                if (e.sender && !e.sender.isDestroyed()) {
                     e.sender.send("systeminformation-reply-"+id, res);
                 }
+            }).catch(err => {
+                signale.warn(`systeminformation.${type} failed:`, err.message || err);
             });
         } else {
             queue[id] = e.sender;
@@ -63,7 +68,7 @@ if (cluster.isMaster) {
     cluster.on("message", (worker, msg) => {
         msg = JSON.parse(msg);
         try {
-            if (!queue[msg.id].isDestroyed()) {
+            if (queue[msg.id] && !queue[msg.id].isDestroyed()) {
                 queue[msg.id].send("systeminformation-reply-"+msg.id, msg.res);
                 delete queue[msg.id];
             }
@@ -84,6 +89,8 @@ if (cluster.isMaster) {
                 id: msg.id,
                 res
             }));
+        }).catch(err => {
+            signale.warn(`Worker systeminformation.${msg.type} failed:`, err.message || err);
         });
     });
 }
