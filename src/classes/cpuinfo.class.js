@@ -95,30 +95,56 @@ class Cpuinfo {
             for (var i = 0; i < 2; i++) {
                 this.charts[i].streamTo(document.getElementById(`mod_cpuinfo_canvas_${i}`), 500);
             }
+            if (window.isBackgroundPaused && window.isBackgroundPaused()) {
+                this.charts.forEach(chart => chart.stop());
+            }
 
             // Init updater
             this.updatingCPUload = false;
-            this.updateCPUload();
-            if (process.platform !== "win32") {this.updateCPUtemp();}
             this.updatingCPUspeed = false;
-            this.updateCPUspeed();
             this.updatingCPUtasks = false;
-            this.updateCPUtasks();
+            if (!(window.isBackgroundPaused && window.isBackgroundPaused())) {
+                this.updateCPUload();
+                if (process.platform !== "win32") {this.updateCPUtemp();}
+                this.updateCPUspeed();
+                this.updateCPUtasks();
+            }
             this.loadUpdater = setInterval(() => {
+                if (window.isBackgroundPaused && window.isBackgroundPaused()) return;
                 this.updateCPUload();
             }, 500);
             if (process.platform !== "win32") {
                 this.tempUpdater = setInterval(() => {
+                    if (window.isBackgroundPaused && window.isBackgroundPaused()) return;
                     this.updateCPUtemp();
                 }, 2000);
             }
             this.speedUpdater = setInterval(() => {
+                if (window.isBackgroundPaused && window.isBackgroundPaused()) return;
                 this.updateCPUspeed();
             }, 1000);
             this.tasksUpdater = setInterval(() => {
+                if (window.isBackgroundPaused && window.isBackgroundPaused()) return;
                 this.updateCPUtasks();
             }, 5000);
         });
+    }
+    setPaused(paused) {
+        const isPaused = Boolean(paused);
+        this.charts.forEach(chart => {
+            if (!chart) return;
+            if (isPaused) {
+                chart.stop();
+            } else if (chart.canvas) {
+                chart.start();
+            }
+        });
+        if (!isPaused && this.charts.length > 0) {
+            this.updateCPUload();
+            this.updateCPUspeed();
+            this.updateCPUtasks();
+            if (process.platform !== "win32") this.updateCPUtemp();
+        }
     }
     updateCPUload() {
         if (this.updatingCPUload) return;
@@ -126,7 +152,7 @@ class Cpuinfo {
         window.si.currentLoad().then(data => {
             let average = [[], []];
 
-            if (!data.cpus) return; // Prevent memleak in rare case where systeminformation takes extra time to retrieve CPU info (see github issue #216)
+            if (!data || !data.cpus) return; // Prevent memleak in rare case where systeminformation takes extra time to retrieve CPU info (see github issue #216)
 
             data.cpus.forEach((e, i) => {
                 this.series[i].append(new Date().getTime(), e.load);
@@ -146,6 +172,7 @@ class Cpuinfo {
                     // Fail silently, DOM element is probably getting refreshed (new theme, etc)
                 }
             });
+        }).catch(() => {}).finally(() => {
             this.updatingCPUload = false;
         });
     }
@@ -156,11 +183,11 @@ class Cpuinfo {
             } catch(e) {
                 // See above notice
             }
-        });
+        }).catch(() => {});
     }
     updateCPUspeed() {
         if (this.updatingCPUspeed) return;
-        this.updatingCPUspeed = true
+        this.updatingCPUspeed = true;
         window.si.cpu().then(data => {
             try {
                 document.getElementById("mod_cpuinfo_speed_min").innerText = `${data.speed}GHz`;
@@ -168,6 +195,7 @@ class Cpuinfo {
             } catch(e) {
                 // See above notice
             }
+        }).catch(() => {}).finally(() => {
             this.updatingCPUspeed = false;
         });
     }
@@ -180,6 +208,7 @@ class Cpuinfo {
             } catch(e) {
                 // See above notice
             }
+        }).catch(() => {}).finally(() => {
             this.updatingCPUtasks = false;
         });
     }

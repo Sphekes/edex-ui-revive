@@ -25,6 +25,7 @@ class HardwareInspector {
 
         this.updateInfo();
         this.infoUpdater = setInterval(() => {
+            if (window.isBackgroundPaused && window.isBackgroundPaused()) return;
             this.updateInfo();
         }, 20000);
     }

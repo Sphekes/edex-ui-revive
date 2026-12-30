@@ -41,6 +41,35 @@ const remote = require("@electron/remote");
 window.remote = remote;
 const ipc = electron.ipcRenderer;
 
+// Centralized background pause controller (never pauses on blur so secondary monitors stay live)
+window._mainWinHidden = false;
+window._isBackgroundPaused = false;
+window.isBackgroundPaused = () => Boolean(window._isBackgroundPaused);
+
+window._syncBackgroundPause = () => {
+    const nextPaused = Boolean(window._mainWinHidden || document.hidden);
+    if (nextPaused === window._isBackgroundPaused) return;
+    window._isBackgroundPaused = nextPaused;
+    if (window.mods) {
+        Object.values(window.mods).forEach(mod => {
+            if (mod && typeof mod.setPaused === "function") {
+                try { mod.setPaused(nextPaused); } catch (e) { console.warn(e); }
+            }
+        });
+    }
+    if (window.fsDisp && typeof window.fsDisp.setPaused === "function") {
+        try { window.fsDisp.setPaused(nextPaused); } catch (e) { console.warn(e); }
+    }
+};
+
+ipc.on("window:visibility", (e, state) => {
+    window._mainWinHidden = Boolean(state && state.hidden);
+    window._syncBackgroundPause();
+});
+document.addEventListener("visibilitychange", () => {
+    window._syncBackgroundPause();
+});
+
 const settingsDir = remote.app.getPath("userData");
 const themesDir = path.join(settingsDir, "themes");
 const keyboardsDir = path.join(settingsDir, "keyboards");

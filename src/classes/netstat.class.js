@@ -42,8 +42,11 @@ class Netstat {
         });
 
         // Init updaters
-        this.updateInfo();
+        if (!(window.isBackgroundPaused && window.isBackgroundPaused())) {
+            this.updateInfo();
+        }
         this.infoUpdater = setInterval(() => {
+            if (window.isBackgroundPaused && window.isBackgroundPaused()) return;
             this.updateInfo();
         }, 2000);
 
@@ -80,6 +83,11 @@ class Netstat {
         this.geoipManager.init(applyGeoResult).then(applyGeoResult).catch(() => {
             applyGeoResult({ lookup: { get: () => null }, provider: "none", dbPath: null });
         });
+    }
+    setPaused(paused) {
+        if (!paused) {
+            this.updateInfo();
+        }
     }
     updateInfo() {
         window.si.networkInterfaces().then(async data => {

@@ -13,10 +13,18 @@ class Clock {
 
         this.lastTime = new Date();
 
-        this.updateClock();
+        if (!(window.isBackgroundPaused && window.isBackgroundPaused())) {
+            this.updateClock();
+        }
         this.updater = setInterval(() => {
+            if (window.isBackgroundPaused && window.isBackgroundPaused()) return;
             this.updateClock();
         }, 1000);
+    }
+    setPaused(paused) {
+        if (!paused) {
+            this.updateClock();
+        }
     }
     updateClock() {
         let time = new Date();

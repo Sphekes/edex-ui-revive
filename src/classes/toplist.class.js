@@ -14,10 +14,18 @@ class Toplist {
 
         this.currentlyUpdating = false;
 
-        this.updateList();
+        if (!(window.isBackgroundPaused && window.isBackgroundPaused())) {
+            this.updateList();
+        }
         this.listUpdater = setInterval(() => {
+            if (window.isBackgroundPaused && window.isBackgroundPaused()) return;
             this.updateList();
         }, 2000);
+    }
+    setPaused(paused) {
+        if (!paused) {
+            this.updateList();
+        }
     }
     updateList() {
         if (this.currentlyUpdating) return;
@@ -53,6 +61,7 @@ class Toplist {
                                 <td>${Math.round(proc.mem*10)/10}%</td>`;
                 document.getElementById("mod_toplist_table").append(el);
             });
+        }).catch(() => {}).finally(() => {
             this.currentlyUpdating = false;
         });
     }
@@ -98,6 +107,7 @@ class Toplist {
         }
 
         function updateProcessList() {
+            if (window.isBackgroundPaused && window.isBackgroundPaused()) return;
             if (currentlyUpdating) return;
             currentlyUpdating = true;
             window.si.processes().then(data => {
@@ -119,7 +129,6 @@ class Toplist {
                     proc.runtime = new Date(Date.now() - Date.parse(proc.started));
                 });
 
-                currentlyUpdating = false;
                 let list = data.list.sort((a, b) => {
                     switch (sortKey) {
                         case "PID":
@@ -188,6 +197,8 @@ class Toplist {
                         document.getElementById("processList").append(el);
                     });
                 }
+            }).catch(() => {}).finally(() => {
+                currentlyUpdating = false;
             });
         }
 

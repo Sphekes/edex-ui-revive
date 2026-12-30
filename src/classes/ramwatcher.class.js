@@ -30,10 +30,18 @@ class RAMwatcher {
 
         // Init updaters
         this.currentlyUpdating = false;
-        this.updateInfo();
+        if (!(window.isBackgroundPaused && window.isBackgroundPaused())) {
+            this.updateInfo();
+        }
         this.infoUpdater = setInterval(() => {
+            if (window.isBackgroundPaused && window.isBackgroundPaused()) return;
             this.updateInfo();
         }, 1500);
+    }
+    setPaused(paused) {
+        if (!paused) {
+            this.updateInfo();
+        }
     }
     updateInfo() {
         if (this.currentlyUpdating) return;
@@ -73,7 +81,7 @@ class RAMwatcher {
 
             let usedSwapGiB = Math.round((data.swapused/1073742000)*10)/10;
             document.getElementById("mod_ramwatcher_swaptext").innerText = `${usedSwapGiB} GiB`;
-
+        }).catch(() => {}).finally(() => {
             this.currentlyUpdating = false;
         });
     }

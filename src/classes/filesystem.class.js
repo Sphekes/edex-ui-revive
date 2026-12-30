@@ -60,11 +60,18 @@ class FilesystemDisplay {
         this._reading = false;
 
         this._timer = setInterval(() => {
+            if (window.isBackgroundPaused && window.isBackgroundPaused()) return;
             if (this._runNextTick === true) {
                 this._runNextTick = false;
                 this.readFS(this.dirpath);
             }
         }, 1000);
+        this.setPaused = paused => {
+            if (!paused && this._runNextTick && !this.failed) {
+                this._runNextTick = false;
+                this.readFS(this.dirpath);
+            }
+        };
 
         this._asyncFSwrapper = new Proxy(fs, {
             get: function(fs, prop) {

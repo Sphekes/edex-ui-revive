@@ -21,6 +21,11 @@ class LocationGlobe {
 
         this.lastgeo = {};
         this.conns = [];
+        this._paused = Boolean(window.isBackgroundPaused && window.isBackgroundPaused());
+        this._rafId = null;
+        this._frameTimer = null;
+        this._globeReady = false;
+        this._updatersReady = false;
 
 
         setTimeout(() => {
@@ -51,22 +56,28 @@ class LocationGlobe {
 
             // Init animations
             this._animate = () => {
-                if (window.mods.globe.globe) {
-                    window.mods.globe.globe.tick();
+                if (this._paused || !window.mods || !window.mods.globe || !window.mods.globe.globe) {
+                    return;
                 }
-                if (window.mods.globe._animate) {
-                    setTimeout(() => {
-                        try {
-                            requestAnimationFrame(window.mods.globe._animate);
-                        } catch(e) {
-                            // We probably got caught in a theme change. Print it out but everything should keep running fine.
-                            console.warn(e);
-                        }
-                    }, 1000 / 30);
-                }
+                window.mods.globe.globe.tick();
+                this._frameTimer = setTimeout(() => {
+                    this._frameTimer = null;
+                    if (this._paused) return;
+                    try {
+                        this._rafId = requestAnimationFrame(() => {
+                            this._rafId = null;
+                            if (this._paused) return;
+                            this._animate();
+                        });
+                    } catch(e) {
+                        // We probably got caught in a theme change. Print it out but everything should keep running fine.
+                        console.warn(e);
+                    }
+                }, 1000 / 30);
             };
             this.globe.init(window.theme.colors.light_black, () => {
-                this._animate();
+                this._globeReady = true;
+                if (!this._paused) this._animate();
                 window.audioManager.scan.play();
             });
 
@@ -121,16 +132,43 @@ class LocationGlobe {
 
         // Init updaters when intro animation is done
         setTimeout(() => {
-            this.updateLoc();
+            this._updatersReady = true;
+            if (!(window.isBackgroundPaused && window.isBackgroundPaused())) {
+                this.updateLoc();
+                this.updateConns();
+            }
             this.locUpdater = setInterval(() => {
+                if (window.isBackgroundPaused && window.isBackgroundPaused()) return;
                 this.updateLoc();
             }, 1000);
 
-            this.updateConns();
             this.connsUpdater = setInterval(() => {
+                if (window.isBackgroundPaused && window.isBackgroundPaused()) return;
                 this.updateConns();
             }, 3000);
         }, 4000);
+    }
+
+    setPaused(paused) {
+        this._paused = Boolean(paused);
+        if (this._paused) {
+            if (this._frameTimer) {
+                clearTimeout(this._frameTimer);
+                this._frameTimer = null;
+            }
+            if (this._rafId) {
+                cancelAnimationFrame(this._rafId);
+                this._rafId = null;
+            }
+        } else {
+            if (this._globeReady && !this._frameTimer && !this._rafId) {
+                this._animate();
+            }
+            if (this._updatersReady) {
+                this.updateLoc();
+                this.updateConns();
+            }
+        }
     }
 
     addRandomConnectedMarkers() {

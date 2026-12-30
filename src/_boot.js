@@ -302,7 +302,7 @@ function createWindow(settings) {
         webPreferences: {
             devTools: true,
             contextIsolation: false,
-            backgroundThrottling: false,
+            backgroundThrottling: true,
             webSecurity: true,
             nodeIntegration: true,
             nodeIntegrationInSubFrames: false,
@@ -333,6 +333,16 @@ function createWindow(settings) {
     win = new BrowserWindow(winOpts);
 
     require("@electron/remote/main").enable(win.webContents);
+
+    const emitWinVisibility = hidden => {
+        if (win && !win.isDestroyed() && win.webContents && !win.webContents.isDestroyed()) {
+            win.webContents.send("window:visibility", { hidden: Boolean(hidden) });
+        }
+    };
+    win.on("minimize", () => emitWinVisibility(true));
+    win.on("hide", () => emitWinVisibility(true));
+    win.on("restore", () => emitWinVisibility(false));
+    win.on("show", () => emitWinVisibility(false));
 
     let resizeTimer = null;
     win.on("enter-full-screen", () => {

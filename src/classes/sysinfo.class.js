@@ -37,14 +37,24 @@ class Sysinfo {
         </div>`;
 
         this.updateDate();
-        this.updateUptime();
+        if (!(window.isBackgroundPaused && window.isBackgroundPaused())) {
+            this.updateUptime();
+            this.updateBattery();
+        }
         this.uptimeUpdater = setInterval(() => {
+            if (window.isBackgroundPaused && window.isBackgroundPaused()) return;
             this.updateUptime();
         }, 60000);
-        this.updateBattery();
         this.batteryUpdater = setInterval(() => {
+            if (window.isBackgroundPaused && window.isBackgroundPaused()) return;
             this.updateBattery();
         }, 3000);
+    }
+    setPaused(paused) {
+        if (!paused) {
+            this.updateUptime();
+            this.updateBattery();
+        }
     }
     updateDate() {
         let time = new Date();

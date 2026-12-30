@@ -54,12 +54,32 @@ class Conninfo {
 
         this.charts[0].streamTo(document.getElementById("mod_conninfo_canvas_top"), 1000);
         this.charts[1].streamTo(document.getElementById("mod_conninfo_canvas_bottom"), 1000);
+        if (window.isBackgroundPaused && window.isBackgroundPaused()) {
+            this.charts.forEach(chart => chart.stop());
+        }
 
         // Init updater
-        this.updateInfo();
+        if (!(window.isBackgroundPaused && window.isBackgroundPaused())) {
+            this.updateInfo();
+        }
         this.infoUpdater = setInterval(() => {
+            if (window.isBackgroundPaused && window.isBackgroundPaused()) return;
             this.updateInfo();
         }, 1000);
+    }
+    setPaused(paused) {
+        const isPaused = Boolean(paused);
+        this.charts.forEach(chart => {
+            if (!chart) return;
+            if (isPaused) {
+                chart.stop();
+            } else if (chart.canvas) {
+                chart.start();
+            }
+        });
+        if (!isPaused) {
+            this.updateInfo();
+        }
     }
     updateInfo() {
         let time = new Date().getTime();
