@@ -1228,6 +1228,14 @@ window.openSettings = async () => {
                         </select></td>
                     </tr>
                     <tr>
+                        <td>fsAutoCd</td>
+                        <td>Automatically send "cd" to an idle terminal when clicking directories in file display</td>
+                        <td><select id="settingsEditor-fsAutoCd">
+                            <option>${window.settings.fsAutoCd !== false}</option>
+                            <option>${!(window.settings.fsAutoCd !== false)}</option>
+                        </select></td>
+                    </tr>
+                    <tr>
                         <td>experimentalGlobeFeatures</td>
                         <td>Toggle experimental features for the network globe</td>
                         <td><select id="settingsEditor-experimentalGlobeFeatures">
@@ -1309,6 +1317,7 @@ window.writeSettingsFile = async () => {
         excludeThreadsFromToplist: (document.getElementById("settingsEditor-excludeThreadsFromToplist").value === "true"),
         hideDotfiles: (document.getElementById("settingsEditor-hideDotfiles").value === "true"),
         fsListView: (document.getElementById("settingsEditor-fsListView").value === "true"),
+        fsAutoCd: (document.getElementById("settingsEditor-fsAutoCd").value === "true"),
         experimentalGlobeFeatures: (document.getElementById("settingsEditor-experimentalGlobeFeatures").value === "true"),
         experimentalFeatures: (document.getElementById("settingsEditor-experimentalFeatures").value === "true")
     };

@@ -266,6 +266,7 @@ if (!fs.existsSync(settingsFile)) {
         excludeThreadsFromToplist: true,
         hideDotfiles: false,
         fsListView: false,
+        fsAutoCd: true,
         experimentalGlobeFeatures: false,
         experimentalFeatures: false
     }, "", 4), { encoding: "utf-8", mode: 0o600 });

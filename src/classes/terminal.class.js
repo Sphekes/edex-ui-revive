@@ -358,7 +358,7 @@ class Terminal {
             let lastTerm = -1;
             for (let i = data.length - 1; i >= 0; i--) {
                 const ch = data[i];
-                if (ch === "\r" || ch === "\n" || ch === "\x03" || ch === "\x04" || ch === "\x15") {
+                if (ch === "\r" || ch === "\n" || ch === "\x03") {
                     lastTerm = i;
                     break;
                 }
@@ -369,12 +369,9 @@ class Terminal {
             }
             if (
                 tail.length > 0 && (
-                    tail.includes("\x1b[A") ||
-                    tail.includes("\x1bOA") ||
-                    tail.includes("\x1b[B") ||
-                    tail.includes("\x1bOB") ||
-                    tail.includes("\x12") ||
-                    /[\t\x20-\x7e\u00a0-\uffff]/.test(tail)
+                    tail.includes("\x1b[") ||
+                    tail.includes("\x1bO") ||
+                    /[\t\x01\x02\x04\x05\x06\x08\x0b\x12\x14\x15\x17\x19\x7f\x20-\x7e\u00a0-\uffff]/.test(tail)
                 )
             ) {
                 this._hasUnsentInput = true;

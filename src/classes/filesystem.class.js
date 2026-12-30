@@ -279,6 +279,11 @@ class FilesystemDisplay {
         };
 
         this._tryAutoCdOrBrowse = async (term, cmdToSend, browseFallbackFn) => {
+            if (window.settings && window.settings.fsAutoCd === false) {
+                this._setFsHeaderMode("FILESYSTEM");
+                browseFallbackFn();
+                return false;
+            }
             if (!term || typeof term.isReadyForAutoCd !== "function") {
                 this._setFsHeaderMode("FILESYSTEM (TERMINAL BUSY - BROWSE ONLY)");
                 browseFallbackFn();
