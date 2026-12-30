@@ -45,14 +45,55 @@ const {
 } = require("./main/security.js");
 const { registerMainIpc } = require("./main/ipc.js");
 
+function getSessionBaseDir() {
+    let baseDir;
+    if (process.platform === "linux" && process.env.XDG_RUNTIME_DIR) {
+        baseDir = path.join(process.env.XDG_RUNTIME_DIR, "edex-ui-sessions");
+    } else {
+        const uid = (typeof process.getuid === "function")
+            ? String(process.getuid())
+            : String(os.userInfo().username || "user").replace(/[^a-zA-Z0-9_-]/g, "_");
+        baseDir = path.join(os.tmpdir(), `edex-ui-sessions-${uid}`);
+    }
+    fs.mkdirSync(baseDir, { recursive: true, mode: 0o700 });
+    const lstat = fs.lstatSync(baseDir);
+    if (!lstat.isDirectory() || lstat.isSymbolicLink()) {
+        throw new Error(`Unsafe session base directory: ${baseDir}`);
+    }
+    if (process.platform !== "win32" && typeof process.getuid === "function") {
+        if (lstat.uid !== process.getuid()) {
+            throw new Error(`Session base directory owned by unexpected uid: ${baseDir}`);
+        }
+        fs.chmodSync(baseDir, 0o700);
+    }
+    return baseDir;
+}
+
 function sweepDeadSessionDirs() {
+    let baseDir;
     try {
-        const tmpDir = os.tmpdir();
-        for (const entry of fs.readdirSync(tmpDir)) {
-            const match = /^edex-ui-session-(\d+)-\d+$/.exec(entry);
+        baseDir = getSessionBaseDir();
+    } catch (e) {
+        signale.warn("Could not prepare private session base directory:", e.message || e);
+        return;
+    }
+    try {
+        for (const entry of fs.readdirSync(baseDir)) {
+            const match = /^session-(\d+)-/.exec(entry);
             if (!match) continue;
             const pid = Number(match[1]);
             if (!Number.isInteger(pid) || pid <= 0 || pid === process.pid) continue;
+            const fullPath = path.join(baseDir, entry);
+            let lstat;
+            try {
+                lstat = fs.lstatSync(fullPath);
+            } catch {
+                continue;
+            }
+            if (!lstat.isDirectory() || lstat.isSymbolicLink()) continue;
+            if (process.platform !== "win32" && typeof process.getuid === "function" && lstat.uid !== process.getuid()) {
+                continue;
+            }
             let alive = true;
             try {
                 process.kill(pid, 0);
@@ -61,7 +102,7 @@ function sweepDeadSessionDirs() {
             }
             if (!alive) {
                 try {
-                    fs.rmSync(path.join(tmpDir, entry), { recursive: true, force: true });
+                    fs.rmSync(fullPath, { recursive: true, force: true });
                 } catch {}
             }
         }
@@ -74,8 +115,11 @@ const isWayland = process.platform === "linux" && Boolean(process.env.WAYLAND_DI
 let secondarySessionDir = null;
 if (!isPrimaryInstance) {
     try {
-        secondarySessionDir = path.join(os.tmpdir(), `edex-ui-session-${process.pid}-${Date.now()}`);
-        fs.mkdirSync(secondarySessionDir, { recursive: true });
+        const baseDir = getSessionBaseDir();
+        secondarySessionDir = fs.mkdtempSync(path.join(baseDir, `session-${process.pid}-`));
+        if (process.platform !== "win32") {
+            fs.chmodSync(secondarySessionDir, 0o700);
+        }
         app.setPath("sessionData", secondarySessionDir);
         signale.info(`Secondary instance detected; isolated sessionData at ${secondarySessionDir}`);
     } catch (e) {
