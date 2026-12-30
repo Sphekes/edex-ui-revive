@@ -9,6 +9,7 @@ const { GeoIPManager } = require("../classes/geoip.class.js");
 const {
     MAX_TEXT_FILE_BYTES,
     MAX_PDF_FILE_BYTES,
+    ALLOWED_PING_PORTS,
     isSafeExternalUrl,
     isSafeAssetName,
     isPathInsideDir,
@@ -713,8 +714,8 @@ function registerMainIpc(ctx) {
             ? opts.localAddress.trim()
             : undefined;
 
-        if (!Number.isInteger(port) || port < 1 || port > 65535) {
-            return Promise.resolve({ ok: false, error: "Invalid port" });
+        if (!Number.isInteger(port) || !ALLOWED_PING_PORTS.has(port)) {
+            return Promise.resolve({ ok: false, error: "Disallowed ping port" });
         }
 
         return new Promise(resolve => {

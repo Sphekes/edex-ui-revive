@@ -38,6 +38,7 @@ const which = require("which");
 const Terminal = require("./main/terminalServer.js").Terminal;
 const {
     ALLOWED_LOG_LEVELS,
+    stripDangerousKeys,
     isSafeExternalUrl,
     isAuthorizedSender,
     parseShellArgs,
@@ -519,7 +520,10 @@ app.on('ready', async () => {
         COLORTERM: "truecolor",
         TERM_PROGRAM: "eDEX-UI",
         TERM_PROGRAM_VERSION: app.getVersion()
-    }, settings.env);
+    });
+    if (settings.env && typeof settings.env === "object" && !Array.isArray(settings.env)) {
+        Object.assign(cleanEnv, stripDangerousKeys(settings.env));
+    }
 
     signale.pending("Creating new primary terminal session (IPC)");
     tty = new Terminal({

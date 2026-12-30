@@ -4,6 +4,8 @@ const Color = require("color");
 
 const MAX_TEXT_FILE_BYTES = 2 * 1024 * 1024;
 const MAX_PDF_FILE_BYTES = 100 * 1024 * 1024;
+const ALLOWED_PING_PORTS = new Set([80, 443]);
+const DANGEROUS_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 const READ_CHUNK_BYTES = 64 * 1024;
 
 const ALLOWED_LOG_LEVELS = new Set([
@@ -151,6 +153,16 @@ function parseShellArgs(raw) {
     return args;
 }
 
+function stripDangerousKeys(obj) {
+    if (!obj || typeof obj !== "object" || Array.isArray(obj)) return {};
+    const clean = {};
+    for (const key of Object.keys(obj)) {
+        if (DANGEROUS_KEYS.has(key)) continue;
+        clean[key] = obj[key];
+    }
+    return clean;
+}
+
 function isPathInsideDir(targetPath, baseDir) {
     if (typeof targetPath !== "string" || typeof baseDir !== "string") return false;
     try {
@@ -238,10 +250,18 @@ function isAuthorizedSender(event, expectedUiUrl) {
     return frameUrl.split("#")[0].split("?")[0] === expectedUiUrl;
 }
 
+function sanitizeCssColor(val, fallback = "#000000") {
+    if (typeof val !== "string") return fallback;
+    const trimmed = val.trim();
+    if (/^(?:#[0-9a-fA-F]{3,8}|rgba?\(\s*[\d.,\s%]+\)|hsla?\(\s*[\d.,\s%deg]+\)|[a-zA-Z]{1,32})$/.test(trimmed)) {
+        return trimmed;
+    }
+    return fallback;
+}
+
 function sanitizeSettingsForRenderer(raw) {
-    const src = (raw && typeof raw === "object") ? raw : {};
-    const copy = Object.assign({}, src);
-    const hasKey = typeof src.maxmindLicenseKey === "string" && src.maxmindLicenseKey.trim().length > 0;
+    const copy = stripDangerousKeys(raw);
+    const hasKey = typeof copy.maxmindLicenseKey === "string" && copy.maxmindLicenseKey.trim().length > 0;
     copy.maxmindLicenseKey = "";
     copy.hasMaxmindLicenseKey = hasKey;
     delete copy.clearMaxmindLicenseKey;
@@ -249,9 +269,13 @@ function sanitizeSettingsForRenderer(raw) {
 }
 
 function mergeSettingsPreservingSecrets(existing, patch) {
-    const base = (existing && typeof existing === "object") ? existing : {};
-    const incoming = (patch && typeof patch === "object") ? patch : {};
+    const base = stripDangerousKeys(existing);
+    const incoming = stripDangerousKeys(patch);
     const merged = Object.assign({}, base, incoming);
+
+    if (merged.env && typeof merged.env === "object" && !Array.isArray(merged.env)) {
+        merged.env = stripDangerousKeys(merged.env);
+    }
 
     if (incoming.clearMaxmindLicenseKey === true) {
         merged.maxmindLicenseKey = "";
@@ -392,14 +416,18 @@ function ensureStrictFileMode(filePath, mode = 0o600) {
 module.exports = {
     MAX_TEXT_FILE_BYTES,
     MAX_PDF_FILE_BYTES,
+    ALLOWED_PING_PORTS,
     ALLOWED_LOG_LEVELS,
     SI_ALLOWED_METHODS,
+    DANGEROUS_KEYS,
+    stripDangerousKeys,
     isSafeExternalUrl,
     isSafeAssetName,
     isPathInsideDir,
     isSameRealPath,
     readFileBounded,
     isAuthorizedSender,
+    sanitizeCssColor,
     parseShellArgs,
     sanitizeSettingsForRenderer,
     mergeSettingsPreservingSecrets,
