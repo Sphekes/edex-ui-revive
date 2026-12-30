@@ -454,7 +454,9 @@ class Keyboard {
             if (e.code === "CapsLock" && this.container.dataset.isCapsLckOn !== "true") this.container.dataset.isCapsLckOn = true;
             if (e.code === "CapsLock" && this.container.dataset.isCapsLckOn === "true") this.container.dataset.isCapsLckOn = false;
 
-            const focusEl = (e && e.target && e.target.tagName) ? e.target : document.activeElement;
+            const focusEl = isPasswordInputEl(document.activeElement)
+                ? document.activeElement
+                : ((e && e.target && e.target.tagName) ? e.target : document.activeElement);
             if (this._syncPasswordMode(focusEl)) return;
 
             let key = findKey(e);
@@ -486,7 +488,9 @@ class Keyboard {
             if (e.code === "ShiftLeft" || e.code === "ShiftRight") this.container.dataset.isShiftOn = false;
             if (e.code === "AltLeft" || e.code === "AltRight") this.container.dataset.isAltOn = false;
 
-            const focusEl = (e && e.target && e.target.tagName) ? e.target : document.activeElement;
+            const focusEl = isPasswordInputEl(document.activeElement)
+                ? document.activeElement
+                : ((e && e.target && e.target.tagName) ? e.target : document.activeElement);
             if (this._syncPasswordMode(focusEl)) return;
 
             let key = findKey(e);
