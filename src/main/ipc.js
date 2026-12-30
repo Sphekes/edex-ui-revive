@@ -878,7 +878,8 @@ function registerMainIpc(ctx) {
     handleSecure("fs:writeTextFile", async (e, filePath, content, expectedMeta) => {
         return writeTextFileChecked(filePath, content, expectedMeta, {
             protectedPaths: [resolvedSettingsFile],
-            requireMeta: true
+            requireMeta: true,
+            maxBytes: MAX_TEXT_FILE_BYTES
         });
     });
 

@@ -262,6 +262,24 @@ function isProtectedConfigPath(targetPath, protectedFile) {
     }
 }
 
+function sha256Buffer(buf) {
+    return crypto.createHash("sha256").update(buf).digest("hex");
+}
+
+const activeFileWrites = new Map();
+
+function serializeFileWrite(resolvedPath, taskFn) {
+    const prior = activeFileWrites.get(resolvedPath) || Promise.resolve();
+    const next = prior.catch(() => {}).then(taskFn);
+    const tracked = next.catch(() => {}).finally(() => {
+        if (activeFileWrites.get(resolvedPath) === tracked) {
+            activeFileWrites.delete(resolvedPath);
+        }
+    });
+    activeFileWrites.set(resolvedPath, tracked);
+    return next;
+}
+
 async function readFileBounded(filePath, maxBytes, opts = {}) {
     if (typeof filePath !== "string" || !filePath.trim()) {
         return { ok: false, error: "Invalid file path" };
@@ -329,15 +347,17 @@ async function readFileBounded(filePath, maxBytes, opts = {}) {
             chunks.push(Buffer.from(scratch.subarray(0, bytesRead)));
         }
 
+        const buffer = Buffer.concat(chunks, totalBytes);
         return {
             ok: true,
-            buffer: Buffer.concat(chunks, totalBytes),
+            buffer,
             size: totalBytes,
             meta: {
                 dev: Number(stat.dev),
                 ino: Number(stat.ino),
                 mtimeMs: stat.mtimeMs,
                 size: stat.size,
+                sha256: sha256Buffer(buffer),
                 isSymlink
             }
         };
@@ -365,6 +385,20 @@ async function writeTextFileChecked(filePath, content, expectedMeta, opts = {}) 
         }
     }
 
+    const maxBytes = Number.isFinite(opts.maxBytes) && opts.maxBytes > 0
+        ? opts.maxBytes
+        : MAX_TEXT_FILE_BYTES;
+    const buf = Buffer.from(content, "utf8");
+    if (buf.length > maxBytes) {
+        return {
+            ok: false,
+            tooLarge: true,
+            size: buf.length,
+            maxBytes,
+            error: `File exceeds built-in editor limit (${Math.round(maxBytes / (1024 * 1024))} MB).`
+        };
+    }
+
     const requireMeta = opts.requireMeta !== false;
     const hasValidMeta = Boolean(
         expectedMeta &&
@@ -378,128 +412,141 @@ async function writeTextFileChecked(filePath, content, expectedMeta, opts = {}) 
         return { ok: false, conflict: true, error: "Missing file identity metadata; reopen file before saving." };
     }
 
-    let fh;
-    let writeStarted = false;
-    let originalBuf = null;
-    try {
-        const lstat = await fs.promises.lstat(resolved);
-        if (lstat.isSymbolicLink()) {
-            return { ok: false, error: "Refused to overwrite symbolic link." };
-        }
-        if (!lstat.isFile()) {
-            return { ok: false, error: "Target is not a regular file." };
-        }
-
-        const flags = fs.constants.O_RDWR | (
-            process.platform !== "win32" && typeof fs.constants.O_NOFOLLOW === "number"
-                ? fs.constants.O_NOFOLLOW
-                : 0
-        );
-        fh = await fs.promises.open(resolved, flags);
-        const fstat = await fh.stat();
-        if (!fstat.isFile()) {
-            return { ok: false, error: "Target is not a regular file." };
-        }
-        for (const protectedPath of protectedPaths) {
-            try {
-                const protStat = await fs.promises.stat(protectedPath);
-                if (isSameFileIdentity(fstat, protStat)) {
-                    return {
-                        ok: false,
-                        error: "Protected configuration file cannot be modified through the generic file editor."
-                    };
-                }
-            } catch {
-                // Ignore missing protected path
+    return serializeFileWrite(resolved, async () => {
+        let fh;
+        let writeStarted = false;
+        let originalBuf = null;
+        try {
+            const lstat = await fs.promises.lstat(resolved);
+            if (lstat.isSymbolicLink()) {
+                return { ok: false, error: "Refused to overwrite symbolic link." };
             }
-        }
+            if (!lstat.isFile()) {
+                return { ok: false, error: "Target is not a regular file." };
+            }
 
-        if (hasValidMeta) {
-            const sameIdentity = (
-                Number(fstat.dev) === Number(expectedMeta.dev) &&
-                Number(fstat.ino) === Number(expectedMeta.ino)
+            const flags = fs.constants.O_RDWR | (
+                process.platform !== "win32" && typeof fs.constants.O_NOFOLLOW === "number"
+                    ? fs.constants.O_NOFOLLOW
+                    : 0
             );
-            const sameRevision = (
-                Math.abs(fstat.mtimeMs - Number(expectedMeta.mtimeMs)) < 1 &&
-                fstat.size === Number(expectedMeta.size)
-            );
-            if (!sameIdentity || !sameRevision) {
+            fh = await fs.promises.open(resolved, flags);
+            const fstat = await fh.stat();
+            if (!fstat.isFile()) {
+                return { ok: false, error: "Target is not a regular file." };
+            }
+            for (const protectedPath of protectedPaths) {
+                try {
+                    const protStat = await fs.promises.stat(protectedPath);
+                    if (isSameFileIdentity(fstat, protStat)) {
+                        return {
+                            ok: false,
+                            error: "Protected configuration file cannot be modified through the generic file editor."
+                        };
+                    }
+                } catch {
+                    // Ignore missing protected path
+                }
+            }
+            if (fstat.size > maxBytes) {
                 return {
                     ok: false,
-                    conflict: true,
-                    error: "File was moved, replaced, or modified externally since it was opened. Save aborted."
+                    tooLarge: true,
+                    size: fstat.size,
+                    maxBytes,
+                    error: `File exceeds built-in editor limit (${Math.round(maxBytes / (1024 * 1024))} MB).`
                 };
             }
-        }
 
-        if (fstat.size === 0) {
-            originalBuf = Buffer.alloc(0);
-        } else if (fstat.size > 0 && fstat.size <= MAX_TEXT_FILE_BYTES) {
-            const snapshot = Buffer.allocUnsafe(fstat.size);
-            let readPos = 0;
-            while (readPos < fstat.size) {
-                const { bytesRead } = await fh.read(snapshot, readPos, fstat.size - readPos, readPos);
-                if (bytesRead <= 0) break;
-                readPos += bytesRead;
-            }
-            originalBuf = readPos < fstat.size ? snapshot.subarray(0, readPos) : snapshot;
-        }
-
-        const buf = Buffer.from(content, "utf8");
-        writeStarted = true;
-        let offset = 0;
-        while (offset < buf.length) {
-            const { bytesWritten } = await fh.write(buf, offset, buf.length - offset, offset);
-            if (bytesWritten <= 0) {
-                throw new Error("Short write while saving file");
-            }
-            offset += bytesWritten;
-        }
-        if (buf.length < fstat.size) {
-            await fh.truncate(buf.length);
-        }
-        await fh.sync();
-
-        const newStat = await fh.stat();
-        return {
-            ok: true,
-            meta: {
-                dev: Number(newStat.dev),
-                ino: Number(newStat.ino),
-                mtimeMs: newStat.mtimeMs,
-                size: newStat.size,
-                isSymlink: false
-            }
-        };
-    } catch (err) {
-        if (writeStarted && fh && originalBuf !== null) {
-            try {
-                let restoreOffset = 0;
-                while (restoreOffset < originalBuf.length) {
-                    const { bytesWritten } = await fh.write(
-                        originalBuf,
-                        restoreOffset,
-                        originalBuf.length - restoreOffset,
-                        restoreOffset
-                    );
-                    if (bytesWritten <= 0) break;
-                    restoreOffset += bytesWritten;
+            if (fstat.size === 0) {
+                originalBuf = Buffer.alloc(0);
+            } else {
+                const snapshot = Buffer.allocUnsafe(fstat.size);
+                let readPos = 0;
+                while (readPos < fstat.size) {
+                    const { bytesRead } = await fh.read(snapshot, readPos, fstat.size - readPos, readPos);
+                    if (bytesRead <= 0) break;
+                    readPos += bytesRead;
                 }
-                await fh.truncate(originalBuf.length);
-                await fh.sync();
-            } catch {
-                // Best-effort rollback only; surface original write/sync error below
+                originalBuf = readPos < fstat.size ? snapshot.subarray(0, readPos) : snapshot;
+            }
+
+            if (hasValidMeta) {
+                const sameIdentity = (
+                    Number(fstat.dev) === Number(expectedMeta.dev) &&
+                    Number(fstat.ino) === Number(expectedMeta.ino)
+                );
+                const expectedHash = (typeof expectedMeta.sha256 === "string" && /^[a-f0-9]{64}$/.test(expectedMeta.sha256))
+                    ? expectedMeta.sha256
+                    : null;
+                const sameRevision = expectedHash
+                    ? (fstat.size === Number(expectedMeta.size) && sha256Buffer(originalBuf) === expectedHash)
+                    : (Math.abs(fstat.mtimeMs - Number(expectedMeta.mtimeMs)) < 1 && fstat.size === Number(expectedMeta.size));
+                if (!sameIdentity || !sameRevision) {
+                    return {
+                        ok: false,
+                        conflict: true,
+                        error: "File was moved, replaced, or modified externally since it was opened. Save aborted."
+                    };
+                }
+            }
+
+            writeStarted = true;
+            let offset = 0;
+            while (offset < buf.length) {
+                const { bytesWritten } = await fh.write(buf, offset, buf.length - offset, offset);
+                if (bytesWritten <= 0) {
+                    throw new Error("Short write while saving file");
+                }
+                offset += bytesWritten;
+            }
+            if (buf.length < fstat.size) {
+                await fh.truncate(buf.length);
+            }
+            await fh.sync();
+
+            const newStat = await fh.stat();
+            return {
+                ok: true,
+                meta: {
+                    dev: Number(newStat.dev),
+                    ino: Number(newStat.ino),
+                    mtimeMs: newStat.mtimeMs,
+                    size: newStat.size,
+                    sha256: sha256Buffer(buf),
+                    isSymlink: false
+                }
+            };
+        } catch (err) {
+            if (writeStarted && fh && originalBuf !== null) {
+                try {
+                    let restoreOffset = 0;
+                    while (restoreOffset < originalBuf.length) {
+                        const { bytesWritten } = await fh.write(
+                            originalBuf,
+                            restoreOffset,
+                            originalBuf.length - restoreOffset,
+                            restoreOffset
+                        );
+                        if (bytesWritten <= 0) break;
+                        restoreOffset += bytesWritten;
+                    }
+                    await fh.truncate(originalBuf.length);
+                    await fh.sync();
+                } catch {
+                    // Best-effort rollback only; surface original write/sync error below
+                }
+            }
+            if (err && err.code === "ELOOP") {
+                return { ok: false, error: "Refused to overwrite symbolic link." };
+            }
+            return { ok: false, error: err && err.message ? err.message : String(err) };
+        } finally {
+            if (fh) {
+                try { await fh.close(); } catch {}
             }
         }
-        if (err && err.code === "ELOOP") {
-            return { ok: false, error: "Refused to overwrite symbolic link." };
-        }
-        return { ok: false, error: err && err.message ? err.message : String(err) };
-    } finally {
-        if (fh) {
-            try { await fh.close(); } catch {}
-        }
-    }
+    });
 }
 
 function isValidPingTarget(target) {
