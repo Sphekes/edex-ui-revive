@@ -106,7 +106,9 @@ class Terminal {
                 cursorBlink: (window.theme.terminal.cursorBlink !== undefined) ? window.theme.terminal.cursorBlink : true,
                 cursorStyle: window.theme.terminal.cursorStyle || "block",
                 allowTransparency: window.theme.terminal.allowTransparency || false,
-                fontFamily: window.theme.terminal.fontFamily || "Fira Mono",
+                fontFamily: window._buildTerminalFontFamily
+                    ? window._buildTerminalFontFamily(window.theme.terminal.fontFamily)
+                    : (window.theme.terminal.fontFamily || "Fira Mono"),
                 fontSize: window.theme.terminal.fontSize || window.settings.termFontSize || 15,
                 fontWeight: window.theme.terminal.fontWeight || "normal",
                 fontWeightBold: window.theme.terminal.fontWeightBold || "bold",
@@ -162,11 +164,16 @@ class Terminal {
                 console.warn("WebGL terminal renderer unavailable, using default renderer:", e);
             }
 
-            try {
-                let ligaturesAddon = new LigaturesAddon();
-                this.term.loadAddon(ligaturesAddon);
-            } catch (e) {
-                console.warn("Ligatures addon failed to load:", e);
+            if (window.settings.termLigatures !== false) {
+                try {
+                    let ligaturesAddon = new LigaturesAddon();
+                    this.term.loadAddon(ligaturesAddon);
+                } catch (e) {
+                    console.warn("Ligatures addon failed to load:", e);
+                }
+            } else {
+                const xtermEl = parent.querySelector(".xterm");
+                if (xtermEl) xtermEl.classList.add("no-ligatures");
             }
 
             this.term.attachCustomKeyEventHandler(e => {

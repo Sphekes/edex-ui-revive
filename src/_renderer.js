@@ -144,6 +144,45 @@ window._isHotReload = () => {
     return false;
 };
 
+window._buildTerminalFontFamily = primary => {
+    const custom = (window.settings && typeof window.settings.termFontFamily === "string")
+        ? window.settings.termFontFamily.trim()
+        : "";
+    const seed = [];
+    if (custom) {
+        custom.split(",").forEach(part => {
+            const p = part.trim().replace(/^["']+|["']+$/g, "");
+            if (p) seed.push(p);
+        });
+    } else if (primary) {
+        seed.push(String(primary).trim().replace(/^["']+|["']+$/g, ""));
+    }
+    const fallbacks = [
+        "JetBrainsMono Nerd Font Mono",
+        "JetBrainsMono Nerd Font",
+        "Symbols Nerd Font Mono",
+        "Fira Code",
+        "Fira Mono",
+        "Noto Sans Mono CJK SC",
+        "Source Han Sans CN",
+        "WenQuanYi Micro Hei Mono",
+        "monospace"
+    ];
+    const seen = new Set();
+    const result = [];
+    for (const raw of seed.concat(fallbacks)) {
+        const name = raw.trim();
+        if (!name) continue;
+        const key = name.toLowerCase();
+        if (seen.has(key)) continue;
+        seen.add(key);
+        const safe = window._purifyCSS(name).replace(/["']/g, "");
+        if (!safe) continue;
+        result.push((/\s/.test(safe) && safe.toLowerCase() !== "monospace") ? `"${safe}"` : safe);
+    }
+    return result.join(", ");
+};
+
 // Load UI theme
 window._loadTheme = theme => {
 
@@ -154,20 +193,25 @@ window._loadTheme = theme => {
     // Load fonts
     let mainFont = new FontFace(theme.cssvars.font_main, `url("${path.join(fontsDir, theme.cssvars.font_main.toLowerCase().replace(/ /g, '_')+'.woff2').replace(/\\/g, '/')}")`);
     let lightFont = new FontFace(theme.cssvars.font_main_light, `url("${path.join(fontsDir, theme.cssvars.font_main_light.toLowerCase().replace(/ /g, '_')+'.woff2').replace(/\\/g, '/')}")`);
-    let termFont = new FontFace(theme.terminal.fontFamily, `url("${path.join(fontsDir, theme.terminal.fontFamily.toLowerCase().replace(/ /g, '_')+'.woff2').replace(/\\/g, '/')}")`);
-
     document.fonts.add(mainFont);
     document.fonts.load("12px "+theme.cssvars.font_main);
     document.fonts.add(lightFont);
     document.fonts.load("12px "+theme.cssvars.font_main_light);
-    document.fonts.add(termFont);
-    document.fonts.load("12px "+theme.terminal.fontFamily);
+
+    const termFontFile = path.join(fontsDir, theme.terminal.fontFamily.toLowerCase().replace(/ /g, '_')+'.woff2');
+    if (fs.existsSync(termFontFile)) {
+        let termFont = new FontFace(theme.terminal.fontFamily, `url("${termFontFile.replace(/\\/g, '/')}")`);
+        document.fonts.add(termFont);
+        document.fonts.load("12px "+theme.terminal.fontFamily);
+    }
+
+    const termFontStack = window._buildTerminalFontFamily(theme.terminal.fontFamily);
 
     document.querySelector("head").innerHTML += `<style class="theming">
     :root {
         --font_main: "${window._purifyCSS(theme.cssvars.font_main)}";
         --font_main_light: "${window._purifyCSS(theme.cssvars.font_main_light)}";
-        --font_mono: "${window._purifyCSS(theme.terminal.fontFamily)}";
+        --font_mono: ${window._purifyCSS(termFontStack)};
         --color_r: ${window._purifyCSS(theme.colors.r)};
         --color_g: ${window._purifyCSS(theme.colors.g)};
         --color_b: ${window._purifyCSS(theme.colors.b)};
@@ -731,6 +775,19 @@ window.openSettings = async () => {
                         <td><input type="number" id="settingsEditor-termFontSize" value="${window.settings.termFontSize}"></td>
                     </tr>
                     <tr>
+                        <td>termFontFamily</td>
+                        <td>Optional custom terminal font override (blank = theme default, auto-fallbacks to Nerd Font &amp; CJK)</td>
+                        <td><input type="text" id="settingsEditor-termFontFamily" placeholder="Blank = theme default (e.g. JetBrainsMono Nerd Font Mono)" value="${window._escapeHtml(String(window.settings.termFontFamily || ''))}"></td>
+                    </tr>
+                    <tr>
+                        <td>termLigatures</td>
+                        <td>Enable programming font ligatures in the terminal</td>
+                        <td><select id="settingsEditor-termLigatures">
+                            <option>${window.settings.termLigatures !== false}</option>
+                            <option>${!(window.settings.termLigatures !== false)}</option>
+                        </select></td>
+                    </tr>
+                    <tr>
                         <td>checkForUpdates</td>
                         <td>Check GitHub for new releases on startup (disabled by default until new repo is published)</td>
                         <td><select id="settingsEditor-checkForUpdates">
@@ -913,6 +970,8 @@ window.writeSettingsFile = () => {
         keyboard: document.getElementById("settingsEditor-keyboard").value,
         theme: document.getElementById("settingsEditor-theme").value,
         termFontSize: Number(document.getElementById("settingsEditor-termFontSize").value),
+        termFontFamily: document.getElementById("settingsEditor-termFontFamily").value.trim(),
+        termLigatures: (document.getElementById("settingsEditor-termLigatures").value === "true"),
         checkForUpdates: (document.getElementById("settingsEditor-checkForUpdates").value === "true"),
         audio: (document.getElementById("settingsEditor-audio").value === "true"),
         audioVolume: Number(document.getElementById("settingsEditor-audioVolume").value),

@@ -139,10 +139,14 @@ div#main_shell_innercontainer pre#terminal4 {
 
 .xterm {
     font-family: monospace;
-    font-feature-settings: "liga" 0;
+    font-feature-settings: "liga" 1, "calt" 1;
     position: relative;
     user-select: none;
     -webkit-user-select: none;
+}
+
+.xterm.no-ligatures {
+    font-feature-settings: "liga" 0, "calt" 0;
 }
 
 .xterm.focus,

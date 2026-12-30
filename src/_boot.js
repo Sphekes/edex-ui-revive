@@ -203,6 +203,8 @@ if (!fs.existsSync(settingsFile)) {
         keyboard: "en-US",
         theme: "tron",
         termFontSize: 15,
+        termFontFamily: "",
+        termLigatures: true,
         checkForUpdates: false,
         audio: true,
         audioVolume: 1.0,
