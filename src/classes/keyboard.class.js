@@ -1,6 +1,56 @@
+const KB_ALLOWED_ESCAPED_DIRECTIVES = new Set([
+    "ESCAPED|-- CAPSLCK: ON",
+    "ESCAPED|-- CAPSLCK: OFF",
+    "ESCAPED|-- FN: ON",
+    "ESCAPED|-- FN: OFF",
+    "ESCAPED|-- SHIFT: LEFT",
+    "ESCAPED|-- SHIFT: RIGHT",
+    "ESCAPED|-- CTRL: LEFT",
+    "ESCAPED|-- CTRL: RIGHT",
+    "ESCAPED|-- ALT: RIGHT",
+    "ESCAPED|-- CIRCUM",
+    "ESCAPED|-- TREMA",
+    "ESCAPED|-- ACUTE",
+    "ESCAPED|-- GRAVE",
+    "ESCAPED|-- CARON",
+    "ESCAPED|-- BAR",
+    "ESCAPED|-- BREVE",
+    "ESCAPED|-- TILDE",
+    "ESCAPED|-- MACRON",
+    "ESCAPED|-- CEDILLA",
+    "ESCAPED|-- OVERRING",
+    "ESCAPED|-- GREEK",
+    "ESCAPED|-- IOTASUB"
+]);
+
+const KB_SAFE_VT_SEQUENCES = new Set([
+    "\r", "\n", "\t", "\b", "\x7f", "\x1b",
+    "\x1bOA", "\x1bOB", "\x1bOC", "\x1bOD",
+    "\x1bOP", "\x1bOQ", "\x1bOR", "\x1bOS",
+    "\x1b[3~", "\x1b[15~", "\x1b[17~", "\x1b[18~", "\x1b[19~",
+    "\x1b[20~", "\x1b[21~", "\x1b[22~", "\x1b[23~", "\x1b[24~",
+    "\x1b[H", "\x1b[F"
+]);
+
+function isSafeExternalKbCmd(val) {
+    if (typeof val !== "string" || val.length === 0) return true;
+    if (Array.from(val).length <= 1) return true;
+    if (KB_ALLOWED_ESCAPED_DIRECTIVES.has(val)) return true;
+    if (KB_SAFE_VT_SEQUENCES.has(val)) return true;
+    if (val.startsWith("\x1b")) {
+        const rest = val.slice(1);
+        if (Array.from(rest).length === 1 && !/[\x00-\x1f\x7f\[]/.test(rest)) return true;
+    }
+    return false;
+}
+
 class Keyboard {
     constructor(opts) {
-        if (!opts || (!opts.layout && !opts.layoutData && !opts.layoutName) || !opts.container) throw "Missing options";
+        if (!opts || (!opts.layout && !opts.layoutData && !opts.layoutBundle && !opts.layoutName) || !opts.container) throw "Missing options";
+        this._blockExternalMacros = false;
+        this.authorizeExternalMacros = () => {
+            this._blockExternalMacros = false;
+        };
         this.ctrlseq = ["", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", ""];
         this.container = document.getElementById(opts.container);
 
@@ -231,13 +281,26 @@ class Keyboard {
             });
         };
 
-        if (opts.layoutData && typeof opts.layoutData === "object") {
-            buildLayoutDOM(opts.layoutData);
+        const applyLayoutBundle = raw => {
+            if (!raw || typeof raw !== "object") return;
+            if (Object.prototype.hasOwnProperty.call(raw, "layout") && Object.prototype.hasOwnProperty.call(raw, "isBuiltIn")) {
+                this._blockExternalMacros = Boolean(!raw.isBuiltIn && raw.hasExternalMacros && !raw.trusted);
+                buildLayoutDOM(raw.layout);
+            } else {
+                this._blockExternalMacros = false;
+                buildLayoutDOM(raw);
+            }
+        };
+
+        if (opts.layoutBundle && typeof opts.layoutBundle === "object") {
+            applyLayoutBundle(opts.layoutBundle);
+        } else if (opts.layoutData && typeof opts.layoutData === "object") {
+            applyLayoutBundle(opts.layoutData);
         } else {
             const kbName = opts.layoutName
                 || String(opts.layout || "en-US").split(/[\\/]/).pop().replace(/\.json$/i, "");
             window.edex.config.loadKeyboard(kbName)
-                .then(buildLayoutDOM)
+                .then(applyLayoutBundle)
                 .catch(err => console.warn("Failed to load keyboard layout:", err));
         }
 
@@ -546,6 +609,13 @@ class Keyboard {
             }
         }
 
+
+        if (this._blockExternalMacros && !isSafeExternalKbCmd(cmd)) {
+            if (window.audioManager && window.audioManager.denied) {
+                window.audioManager.denied.play();
+            }
+            return false;
+        }
 
         if (cmd === "\n") {
             if (window.keyboard.linkedToTerm) {

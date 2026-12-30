@@ -1,5 +1,6 @@
 const fs = require("fs");
 const path = require("path");
+const crypto = require("crypto");
 const Color = require("color");
 
 const MAX_TEXT_FILE_BYTES = 2 * 1024 * 1024;
@@ -7,6 +8,40 @@ const MAX_PDF_FILE_BYTES = 100 * 1024 * 1024;
 const ALLOWED_PING_PORTS = new Set([80, 443]);
 const DANGEROUS_KEYS = new Set(["__proto__", "constructor", "prototype"]);
 const READ_CHUNK_BYTES = 64 * 1024;
+
+const ALLOWED_KB_ESCAPED_DIRECTIVES = new Set([
+    "ESCAPED|-- CAPSLCK: ON",
+    "ESCAPED|-- CAPSLCK: OFF",
+    "ESCAPED|-- FN: ON",
+    "ESCAPED|-- FN: OFF",
+    "ESCAPED|-- SHIFT: LEFT",
+    "ESCAPED|-- SHIFT: RIGHT",
+    "ESCAPED|-- CTRL: LEFT",
+    "ESCAPED|-- CTRL: RIGHT",
+    "ESCAPED|-- ALT: RIGHT",
+    "ESCAPED|-- CIRCUM",
+    "ESCAPED|-- TREMA",
+    "ESCAPED|-- ACUTE",
+    "ESCAPED|-- GRAVE",
+    "ESCAPED|-- CARON",
+    "ESCAPED|-- BAR",
+    "ESCAPED|-- BREVE",
+    "ESCAPED|-- TILDE",
+    "ESCAPED|-- MACRON",
+    "ESCAPED|-- CEDILLA",
+    "ESCAPED|-- OVERRING",
+    "ESCAPED|-- GREEK",
+    "ESCAPED|-- IOTASUB"
+]);
+
+const SAFE_VT_SEQUENCES = new Set([
+    "\r", "\n", "\t", "\b", "\x7f", "\x1b",
+    "\x1bOA", "\x1bOB", "\x1bOC", "\x1bOD",
+    "\x1bOP", "\x1bOQ", "\x1bOR", "\x1bOS",
+    "\x1b[3~", "\x1b[15~", "\x1b[17~", "\x1b[18~", "\x1b[19~",
+    "\x1b[20~", "\x1b[21~", "\x1b[22~", "\x1b[23~", "\x1b[24~",
+    "\x1b[H", "\x1b[F"
+]);
 
 const ALLOWED_LOG_LEVELS = new Set([
     "info",
@@ -377,6 +412,60 @@ async function writeTextFileChecked(filePath, content, expectedMeta, opts = {}) 
     }
 }
 
+function sha256Text(text) {
+    return crypto.createHash("sha256").update(String(text === undefined || text === null ? "" : text), "utf8").digest("hex");
+}
+
+function isSafeKeyboardCmd(val) {
+    if (typeof val !== "string") return true;
+    if (val.length === 0) return true;
+    if (Array.from(val).length <= 1) return true;
+    if (ALLOWED_KB_ESCAPED_DIRECTIVES.has(val)) return true;
+    if (SAFE_VT_SEQUENCES.has(val)) return true;
+    if (/^~~~CTRLSEQ(?:[1-9]|1\d|2[01])~~~$/.test(val)) return true;
+    if (val.startsWith("~~~CTRLSEQ1~~~")) {
+        const rest = val.slice("~~~CTRLSEQ1~~~".length);
+        if (/^(?:O[A-DP-S]|\[(?:3|15|17|18|19|20|21|22|23|24)~|\[[HF])$/.test(rest)) return true;
+        if (Array.from(rest).length === 1 && !/[\x00-\x1f\x7f]/.test(rest)) return true;
+        return false;
+    }
+    if (val.startsWith("\x1b")) {
+        const rest = val.slice(1);
+        if (Array.from(rest).length === 1 && !/[\x00-\x1f\x7f\[]/.test(rest)) return true;
+        return false;
+    }
+    return false;
+}
+
+function analyzeExternalKeyboard(layout) {
+    const samples = [];
+    let macroCount = 0;
+    if (!layout || typeof layout !== "object") {
+        return { hasExternalMacros: false, macroCount: 0, samples };
+    }
+    for (const rowKeys of Object.values(layout)) {
+        if (!Array.isArray(rowKeys)) continue;
+        for (const keyObj of rowKeys) {
+            if (!keyObj || typeof keyObj !== "object") continue;
+            for (const [prop, val] of Object.entries(keyObj)) {
+                if (!prop.endsWith("cmd") || typeof val !== "string") continue;
+                if (!isSafeKeyboardCmd(val)) {
+                    macroCount++;
+                    if (samples.length < 5) {
+                        const snippet = val.length > 32 ? val.slice(0, 32) + "..." : val;
+                        samples.push(`${prop}: ${JSON.stringify(snippet)}`);
+                    }
+                }
+            }
+        }
+    }
+    return {
+        hasExternalMacros: macroCount > 0,
+        macroCount,
+        samples
+    };
+}
+
 function isAuthorizedSender(event, expectedUiUrl, expectedWebContents) {
     if (!expectedUiUrl || typeof expectedUiUrl !== "string") return false;
     if (!event || !event.sender || event.sender.isDestroyed()) return false;
@@ -419,6 +508,14 @@ function mergeSettingsPreservingSecrets(existing, patch) {
 
     if (merged.env && typeof merged.env === "object" && !Array.isArray(merged.env)) {
         merged.env = stripDangerousKeys(merged.env);
+    }
+
+    if (incoming.trustedExternalAssets && typeof incoming.trustedExternalAssets === "object" && !Array.isArray(incoming.trustedExternalAssets)) {
+        merged.trustedExternalAssets = stripDangerousKeys(incoming.trustedExternalAssets);
+    } else if (base.trustedExternalAssets && typeof base.trustedExternalAssets === "object" && !Array.isArray(base.trustedExternalAssets)) {
+        merged.trustedExternalAssets = stripDangerousKeys(base.trustedExternalAssets);
+    } else {
+        delete merged.trustedExternalAssets;
     }
 
     if (incoming.clearMaxmindLicenseKey === true) {
@@ -562,6 +659,8 @@ module.exports = {
     MAX_PDF_FILE_BYTES,
     ALLOWED_PING_PORTS,
     ALLOWED_LOG_LEVELS,
+    ALLOWED_KB_ESCAPED_DIRECTIVES,
+    SAFE_VT_SEQUENCES,
     SI_ALLOWED_METHODS,
     DANGEROUS_KEYS,
     stripDangerousKeys,
@@ -572,6 +671,9 @@ module.exports = {
     isProtectedConfigPath,
     readFileBounded,
     writeTextFileChecked,
+    sha256Text,
+    isSafeKeyboardCmd,
+    analyzeExternalKeyboard,
     isAuthorizedSender,
     sanitizeCssColor,
     parseShellArgs,

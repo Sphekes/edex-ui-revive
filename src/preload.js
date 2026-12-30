@@ -46,6 +46,7 @@ const edexApi = Object.freeze({
         listKeyboards: () => ipcRenderer.invoke("config:listKeyboards"),
         loadTheme: name => ipcRenderer.invoke("config:loadTheme", name),
         loadKeyboard: name => ipcRenderer.invoke("config:loadKeyboard", name),
+        trustExternalAsset: (kind, name, hash) => ipcRenderer.invoke("config:trustExternalAsset", kind, name, hash),
         getThemeOverride: () => ipcRenderer.invoke("config:getThemeOverride"),
         setThemeOverride: name => ipcRenderer.invoke("config:setThemeOverride", name),
         getKbOverride: () => ipcRenderer.invoke("config:getKbOverride"),

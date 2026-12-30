@@ -16,7 +16,10 @@ const {
     isProtectedConfigPath,
     readFileBounded,
     writeTextFileChecked,
+    sha256Text,
+    analyzeExternalKeyboard,
     isAuthorizedSender,
+    stripDangerousKeys,
     sanitizeSettingsForRenderer,
     mergeSettingsPreservingSecrets,
     resolveThemePalette,
@@ -78,7 +81,9 @@ function registerMainIpc(ctx) {
         shortcutsFile,
         lastWindowStateFile,
         themesDir,
+        innerThemesDir,
         keyboardsDir,
+        innerKblayoutsDir,
         fontsDir,
         expectedUiUrl,
         getExpectedWebContents,
@@ -103,6 +108,27 @@ function registerMainIpc(ctx) {
             }
             return handler(e, ...args);
         });
+    };
+
+    const isBuiltInAssetFile = (userPath, innerDir, fileName) => {
+        if (!innerDir || !fileName) return false;
+        const innerPath = path.join(innerDir, fileName);
+        if (!fs.existsSync(innerPath) || !isPathInsideDir(innerPath, innerDir)) return false;
+        try {
+            const innerBuf = fs.readFileSync(innerPath);
+            const userBuf = fs.readFileSync(userPath);
+            return Buffer.compare(innerBuf, userBuf) === 0;
+        } catch {
+            return false;
+        }
+    };
+
+    const getTrustedAssetsMap = () => {
+        const s = getSettings() || {};
+        if (s.trustedExternalAssets && typeof s.trustedExternalAssets === "object" && !Array.isArray(s.trustedExternalAssets)) {
+            return stripDangerousKeys(s.trustedExternalAssets);
+        }
+        return {};
     };
 
     const isArchLinux = detectArchLinux();
@@ -393,29 +419,102 @@ function registerMainIpc(ctx) {
         if (!isSafeAssetName(themeName)) {
             throw new Error("Invalid theme name");
         }
-        const themePath = path.join(themesDir, `${themeName}.json`);
+        const fileName = `${themeName}.json`;
+        const themePath = path.join(themesDir, fileName);
         if (!fs.existsSync(themePath) || !isPathInsideDir(themePath, themesDir)) {
             throw new Error(`Theme not found: ${themeName}`);
         }
-        const theme = JSON.parse(fs.readFileSync(themePath, "utf8"));
+        const rawText = fs.readFileSync(themePath, "utf8");
+        const theme = JSON.parse(rawText);
         const terminalPalette = resolveThemePalette(theme);
         const fontUrls = {
             main: makeFontUrl(theme && theme.cssvars && theme.cssvars.font_main),
             mainLight: makeFontUrl(theme && theme.cssvars && theme.cssvars.font_main_light),
             terminal: makeFontUrl(theme && theme.terminal && theme.terminal.fontFamily)
         };
-        return { theme, terminalPalette, fontUrls };
+        const isBuiltIn = isBuiltInAssetFile(themePath, innerThemesDir, fileName);
+        const hasExternalCss = !isBuiltIn && Boolean(theme && typeof theme.injectCSS === "string" && theme.injectCSS.trim().length > 0);
+        const assetHash = sha256Text(rawText);
+        const trustedMap = getTrustedAssetsMap();
+        const trusted = isBuiltIn || !hasExternalCss || (trustedMap[`theme:${themeName}`] === assetHash);
+        return {
+            theme,
+            terminalPalette,
+            fontUrls,
+            isBuiltIn,
+            hasExternalCss,
+            trusted,
+            assetHash,
+            themeName
+        };
     });
 
     handleSecure("config:loadKeyboard", (e, kbName) => {
         if (!isSafeAssetName(kbName)) {
             throw new Error("Invalid keyboard layout name");
         }
-        const kbPath = path.join(keyboardsDir, `${kbName}.json`);
+        const fileName = `${kbName}.json`;
+        const kbPath = path.join(keyboardsDir, fileName);
         if (!fs.existsSync(kbPath) || !isPathInsideDir(kbPath, keyboardsDir)) {
             throw new Error(`Keyboard layout not found: ${kbName}`);
         }
-        return JSON.parse(fs.readFileSync(kbPath, "utf8"));
+        const rawText = fs.readFileSync(kbPath, "utf8");
+        const layout = JSON.parse(rawText);
+        const isBuiltIn = isBuiltInAssetFile(kbPath, innerKblayoutsDir, fileName);
+        const analysis = isBuiltIn
+            ? { hasExternalMacros: false, macroCount: 0, samples: [] }
+            : analyzeExternalKeyboard(layout);
+        const assetHash = sha256Text(rawText);
+        const trustedMap = getTrustedAssetsMap();
+        const trusted = isBuiltIn || !analysis.hasExternalMacros || (trustedMap[`keyboard:${kbName}`] === assetHash);
+        return {
+            layout,
+            isBuiltIn,
+            hasExternalMacros: analysis.hasExternalMacros,
+            macroCount: analysis.macroCount,
+            macroSamples: analysis.samples,
+            trusted,
+            assetHash,
+            kbName
+        };
+    });
+
+    handleSecure("config:trustExternalAsset", (e, kind, name, hash) => {
+        if (kind !== "theme" && kind !== "keyboard") {
+            return { ok: false, error: "Invalid asset kind" };
+        }
+        if (!isSafeAssetName(name)) {
+            return { ok: false, error: "Invalid asset name" };
+        }
+        if (typeof hash !== "string" || !/^[a-f0-9]{64}$/.test(hash)) {
+            return { ok: false, error: "Invalid asset hash" };
+        }
+        const baseDir = kind === "theme" ? themesDir : keyboardsDir;
+        const assetPath = path.join(baseDir, `${name}.json`);
+        if (!fs.existsSync(assetPath) || !isPathInsideDir(assetPath, baseDir)) {
+            return { ok: false, error: "Asset not found" };
+        }
+        let actualHash;
+        try {
+            actualHash = sha256Text(fs.readFileSync(assetPath, "utf8"));
+        } catch {
+            return { ok: false, error: "Could not read asset" };
+        }
+        if (actualHash !== hash) {
+            return { ok: false, error: "Asset changed since preview; please reload and review again." };
+        }
+        const existing = readJsonSafe(settingsFile, getSettings() || {});
+        const nextTrust = (existing.trustedExternalAssets && typeof existing.trustedExternalAssets === "object" && !Array.isArray(existing.trustedExternalAssets))
+            ? stripDangerousKeys(existing.trustedExternalAssets)
+            : {};
+        nextTrust[`${kind}:${name}`] = hash;
+        const merged = mergeSettingsPreservingSecrets(existing, { trustedExternalAssets: nextTrust });
+        atomicWriteFileSync(settingsFile, JSON.stringify(merged, "", 4), {
+            encoding: "utf-8",
+            mode: 0o600
+        });
+        setSettings(merged);
+        return { ok: true };
     });
 
     handleSecure("config:getThemeOverride", () => getThemeOverride());

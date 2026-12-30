@@ -166,11 +166,13 @@ window._buildTerminalFontFamily = primary => {
     return result.join(", ");
 };
 
-// Load UI theme from main-process theme bundle { theme, terminalPalette, fontUrls }
-window._loadTheme = themeBundle => {
+// Load UI theme from main-process theme bundle { theme, terminalPalette, fontUrls, isBuiltIn, hasExternalCss, trusted, assetHash, themeName }
+window._loadTheme = (themeBundle, opts = {}) => {
     const theme = (themeBundle && themeBundle.theme) ? themeBundle.theme : themeBundle;
     const fontUrls = (themeBundle && themeBundle.fontUrls) || {};
     const terminalPalette = (themeBundle && themeBundle.terminalPalette) || null;
+    const hasMeta = Boolean(themeBundle && Object.prototype.hasOwnProperty.call(themeBundle, "isBuiltIn"));
+    const applyInjectCss = !hasMeta || themeBundle.isBuiltIn !== false || themeBundle.trusted === true || opts.allowExternalCss === true;
 
     const existingStyle = document.querySelector("style.theming");
     if (existingStyle) existingStyle.remove();
@@ -222,7 +224,7 @@ window._loadTheme = themeBundle => {
         ${(window.settings.nocursorOverride || window.settings.nocursor) ? "cursor: none !important;" : ""}
     }
 
-    ${window._purifyCSS(theme.injectCSS || "")}
+    ${applyInjectCss ? window._purifyCSS(theme.injectCSS || "") : ""}
     `;
     document.head.appendChild(styleEl);
 
@@ -232,6 +234,79 @@ window._loadTheme = themeBundle => {
     window.theme.b = theme.colors.b;
     if (terminalPalette) {
         window.theme.terminalPalette = terminalPalette;
+    }
+    if (hasMeta && themeBundle.hasExternalCss && !applyInjectCss) {
+        window._pendingExternalThemeBundle = themeBundle;
+    } else if (applyInjectCss) {
+        window._pendingExternalThemeBundle = null;
+    }
+};
+
+window._promptExternalThemeCss = themeBundle => {
+    if (!themeBundle || !themeBundle.hasExternalCss || themeBundle.trusted) return;
+    const esc = window._escapeHtml;
+    const modalInst = new Modal({
+        type: "custom",
+        title: "External Theme CSS Blocked",
+        html: `<h5>The custom theme <strong>${esc(themeBundle.themeName || "unknown")}</strong> contains custom CSS (<code>injectCSS</code>) that can alter the entire UI.<br/>It is disabled until you explicitly authorize it.</h5>`,
+        buttons: [
+            {
+                label: "Allow Custom CSS",
+                onClick: async () => {
+                    const res = await window.edex.config.trustExternalAsset(
+                        "theme",
+                        themeBundle.themeName,
+                        themeBundle.assetHash
+                    ).catch(() => ({ ok: false }));
+                    if (res && res.ok) {
+                        themeBundle.trusted = true;
+                        window._loadTheme(themeBundle, { allowExternalCss: true });
+                        if (modalInst) modalInst.close();
+                    }
+                }
+            }
+        ]
+    });
+};
+
+window._promptExternalKeyboardMacros = kbBundle => {
+    if (!kbBundle || !kbBundle.hasExternalMacros || kbBundle.trusted) return;
+    const esc = window._escapeHtml;
+    const modalInst = new Modal({
+        type: "custom",
+        title: "External Keyboard Macros Blocked",
+        html: `<div class="edex_kb_macro_prompt"></div>`,
+        buttons: [
+            {
+                label: "Authorize Macros",
+                onClick: async () => {
+                    const res = await window.edex.config.trustExternalAsset(
+                        "keyboard",
+                        kbBundle.kbName,
+                        kbBundle.assetHash
+                    ).catch(() => ({ ok: false }));
+                    if (res && res.ok) {
+                        kbBundle.trusted = true;
+                        if (window.keyboard && typeof window.keyboard.authorizeExternalMacros === "function") {
+                            window.keyboard.authorizeExternalMacros();
+                        }
+                        if (modalInst) modalInst.close();
+                    }
+                }
+            }
+        ]
+    });
+    const host = document.querySelector(`#modal_${modalInst.id} .edex_kb_macro_prompt`);
+    if (host) {
+        const desc = document.createElement("h5");
+        desc.textContent = `Keyboard layout "${kbBundle.kbName || "unknown"}" defines ${kbBundle.macroCount || 0} multi-character or non-standard key output(s). Those keys are blocked by default until authorized.`;
+        host.appendChild(desc);
+        if (Array.isArray(kbBundle.macroSamples) && kbBundle.macroSamples.length > 0) {
+            const pre = document.createElement("pre");
+            pre.className = "edex_paste_preview";
+            pre.textContent = kbBundle.macroSamples.join("\n");
+            host.appendChild(pre);
+        }
     }
 };
 
@@ -459,12 +534,15 @@ async function initUI() {
     <section id="keyboard" style="opacity:0;">
     </section>`;
 
-    const kbData = await window.edex.config.loadKeyboard(window.settings.keyboard || "en-US").catch(() => null);
+    const kbBundle = await window.edex.config.loadKeyboard(window.settings.keyboard || "en-US").catch(() => null);
     window.keyboard = new Keyboard({
-        layoutData: kbData,
+        layoutBundle: kbBundle,
         layoutName: window.settings.keyboard || "en-US",
         container: "keyboard"
     });
+    if (kbBundle && kbBundle.hasExternalMacros && !kbBundle.trusted) {
+        window._pendingExternalKbBundle = kbBundle;
+    }
 
     await _delay(10);
 
@@ -610,6 +688,17 @@ async function initUI() {
     if (window.settings.checkForUpdates === true) {
         window.updateCheck = new UpdateChecker();
     }
+
+    if (window._pendingExternalThemeBundle) {
+        const pendingTheme = window._pendingExternalThemeBundle;
+        window._pendingExternalThemeBundle = null;
+        window._promptExternalThemeCss(pendingTheme);
+    }
+    if (window._pendingExternalKbBundle) {
+        const pendingKb = window._pendingExternalKbBundle;
+        window._pendingExternalKbBundle = null;
+        window._promptExternalKeyboardMacros(pendingKb);
+    }
 }
 
 window.themeChanger = theme => {
@@ -622,14 +711,17 @@ window.themeChanger = theme => {
 
 window.remakeKeyboard = async layout => {
     const targetName = layout || window.settings.keyboard || "en-US";
-    const kbData = await window.edex.config.loadKeyboard(targetName).catch(() => null);
+    const kbBundle = await window.edex.config.loadKeyboard(targetName).catch(() => null);
     document.getElementById("keyboard").innerHTML = "";
     window.keyboard = new Keyboard({
-        layoutData: kbData,
+        layoutBundle: kbBundle,
         layoutName: targetName,
         container: "keyboard"
     });
     window.edex.config.setKbOverride(targetName).catch(() => {});
+    if (kbBundle && kbBundle.hasExternalMacros && !kbBundle.trusted) {
+        window._promptExternalKeyboardMacros(kbBundle);
+    }
 };
 
 window.focusShellTab = number => {
