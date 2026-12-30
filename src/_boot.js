@@ -649,6 +649,7 @@ app.on('ready', async () => {
         fontsDir,
         expectedUiUrl,
         getExpectedWebContents,
+        getTerminalBySessionId: sid => (sid === 0 ? tty : (extraTtys && extraTtys[sid]) || null),
         isWayland,
         getWin: () => win,
         getSettings: () => currentSettings || settings,

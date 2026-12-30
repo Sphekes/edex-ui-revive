@@ -17,14 +17,8 @@ window._escapeHtml = text => {
     };
     return String(text === undefined || text === null ? "" : text).replace(/[&<>"']/g, m => map[m]);
 };
-window._escapeShellArg = arg => {
-    const str = String(arg === undefined || arg === null ? "" : arg);
-    const platform = (window.edexBootstrap && window.edexBootstrap.platform) || "linux";
-    if (platform === "win32") {
-        return '"' + str.replace(/"/g, '""') + '"';
-    }
-    return "'" + str.replace(/'/g, "'\\''") + "'";
-};
+window._hasTerminalControlChars = str => /[\x00-\x1f\x7f-\x9f]/.test(String(str === undefined || str === null ? "" : str));
+
 window._visualizeControlChars = str => String(str === undefined || str === null ? "" : str).replace(/[\x00-\x1f\x7f-\x9f]/g, ch => {
     if (ch === "\n") return "↵\n";
     if (ch === "\r") return "␍";
@@ -32,6 +26,23 @@ window._visualizeControlChars = str => String(str === undefined || str === null 
     if (ch === "\x1b") return "<ESC>";
     return "<0x" + ch.charCodeAt(0).toString(16).toUpperCase().padStart(2, "0") + ">";
 });
+
+window._escapeShellArg = (arg, shellHint) => {
+    const str = String(arg === undefined || arg === null ? "" : arg);
+    const platform = (window.edexBootstrap && window.edexBootstrap.platform) || "linux";
+    const rawShell = String(shellHint || (window.settings && window.settings.shell) || "");
+    const shellBase = rawShell.split(/[\\/]/).pop().toLowerCase();
+    if (platform === "win32") {
+        if (shellBase === "cmd" || shellBase === "cmd.exe") {
+            return '"' + str.replace(/"/g, '""') + '"';
+        }
+        return "'" + str.replace(/'/g, "''") + "'";
+    }
+    if (shellBase === "fish") {
+        return "'" + str.replace(/\\/g, "\\\\").replace(/'/g, "\\'") + "'";
+    }
+    return "'" + str.replace(/'/g, "'\\''") + "'";
+};
 
 window._isEditableNonTerminalElement = el => {
     if (!el || el.nodeType !== 1) return false;
@@ -53,7 +64,6 @@ window._isActiveTerminalFocused = expectedTermIndex => {
     const container = document.getElementById("terminal" + window.currentTerm);
     return Boolean(container && active && container.contains(active));
 };
-
 window._encodePathURI = uri => {
     return encodeURI(uri).replace(/#/g, "%23");
 };

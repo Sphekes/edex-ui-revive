@@ -230,6 +230,50 @@ class TerminalServer {
             return true;
         };
 
+        this.getForegroundState = async () => {
+            const processName = (this.tty && typeof this.tty._process === "string") ? this.tty._process : "";
+            if (this._closed || !this.tty) {
+                return { foregroundIdle: false, supported: false, processName };
+            }
+            const pid = Number(this.tty.pid || this.tty._pid);
+            if (!Number.isInteger(pid) || pid <= 0) {
+                return { foregroundIdle: false, supported: false, processName };
+            }
+            const osType = os.type();
+            if (osType === "Linux") {
+                try {
+                    const statRaw = await fs.promises.readFile(`/proc/${pid}/stat`, "utf8");
+                    const closeParen = statRaw.lastIndexOf(")");
+                    if (closeParen === -1) {
+                        return { foregroundIdle: false, supported: false, processName };
+                    }
+                    const fields = statRaw.slice(closeParen + 2).trim().split(/\s+/);
+                    const pgrp = Number(fields[2]);
+                    const tpgid = Number(fields[5]);
+                    const foregroundIdle = Number.isInteger(pgrp) && Number.isInteger(tpgid) && tpgid > 0 && tpgid === pgrp;
+                    return { foregroundIdle, supported: true, processName };
+                } catch {
+                    return { foregroundIdle: false, supported: false, processName };
+                }
+            }
+            if (osType === "Darwin") {
+                return new Promise(resolve => {
+                    execFile("ps", ["-o", "pgid=,tpgid=", "-p", String(pid)], { timeout: 1500 }, (err, stdout) => {
+                        if (err !== null) {
+                            resolve({ foregroundIdle: false, supported: false, processName });
+                            return;
+                        }
+                        const parts = String(stdout || "").trim().split(/\s+/);
+                        const pgid = Number(parts[0]);
+                        const tpgid = Number(parts[1]);
+                        const foregroundIdle = Number.isInteger(pgid) && Number.isInteger(tpgid) && tpgid > 0 && pgid === tpgid;
+                        resolve({ foregroundIdle, supported: true, processName });
+                    });
+                });
+            }
+            return { foregroundIdle: false, supported: false, processName };
+        };
+
         this._onAttach = (e, sid) => {
             if (sid !== this.sessionId || this._closed) return;
             if (!this._isAuthorized(e)) return;

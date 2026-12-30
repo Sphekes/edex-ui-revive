@@ -58,6 +58,10 @@ const edexApi = Object.freeze({
     }),
     terminal: Object.freeze({
         spawn: () => ipcRenderer.invoke("terminal:spawn"),
+        getState: sessionId => {
+            if (!isValidSessionId(sessionId)) return Promise.resolve({ ok: false, foregroundIdle: false });
+            return ipcRenderer.invoke("terminal:getState", sessionId);
+        },
         attach: sessionId => {
             if (!isValidSessionId(sessionId)) return;
             ipcRenderer.send("terminal:attach", sessionId);

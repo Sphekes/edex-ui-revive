@@ -275,6 +275,13 @@ class Terminal {
 
         this._inputDisposable = this.term.onData(data => {
             if (!this._disposed) {
+                if (typeof data === "string") {
+                    if (/[\r\n\x03\x04\x15\x0c]/.test(data)) {
+                        this._hasUnsentInput = false;
+                    } else if (data === "\x1b[A" || data === "\x1bOA" || /[\x20-\x7e\u00a0-\uffff]/.test(data)) {
+                        this._hasUnsentInput = true;
+                    }
+                }
                 window.edex.terminal.input(this.sessionId, data);
             }
         });
@@ -347,6 +354,8 @@ class Terminal {
             this._sendSizeToServer();
         };
 
+        this._hasUnsentInput = false;
+
         this.write = cmd => {
             if (!this._disposed) {
                 window.edex.terminal.input(this.sessionId, cmd);
@@ -355,6 +364,7 @@ class Terminal {
 
         this.writelr = cmd => {
             if (!this._disposed) {
+                this._hasUnsentInput = false;
                 window.edex.terminal.input(this.sessionId, cmd + "\r");
             }
         };
@@ -367,6 +377,16 @@ class Terminal {
                     window.edex.terminal.input(this.sessionId, text);
                 }
             }
+        };
+
+        this.isReadyForAutoCd = async () => {
+            if (this._disposed) return false;
+            if (this.term && this.term.buffer && this.term.buffer.active && this.term.buffer.active.type === "alternate") {
+                return false;
+            }
+            if (this._hasUnsentInput) return false;
+            const st = await window.edex.terminal.getState(this.sessionId).catch(() => null);
+            return Boolean(st && st.ok && st.foregroundIdle === true);
         };
 
         this.clipboard = {

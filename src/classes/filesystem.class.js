@@ -245,7 +245,40 @@ class FilesystemDisplay {
             return true;
         };
 
-        this._handleEntryClick = (entry, rawType, isMediaType) => {
+        this._warnControlChars = (label, value) => {
+            const shown = typeof window._visualizeControlChars === "function"
+                ? window._visualizeControlChars(String(value || ""))
+                : String(value || "");
+            const esc = typeof window._escapeHtml === "function" ? window._escapeHtml : s => String(s || "");
+            new Modal({
+                type: "warning",
+                title: "Blocked Unsafe Path Input",
+                message: `The ${esc(label)} contains hidden control character(s) and was not sent to the terminal:<br/><code>${esc(shown)}</code>`
+            });
+        };
+
+        this._insertPathToTerminal = rawPath => {
+            const term = window.term && window.term[window.currentTerm];
+            if (!term || !rawPath) return false;
+            if (typeof window._hasTerminalControlChars === "function" && window._hasTerminalControlChars(rawPath)) {
+                this._warnControlChars("path", rawPath);
+                return false;
+            }
+            const quoted = window._escapeShellArg(rawPath);
+            if (typeof term.pasteText === "function") {
+                term.pasteText(quoted);
+            } else {
+                term.write(quoted);
+            }
+            return true;
+        };
+
+        this._setFsHeaderMode = label => {
+            const headerP = document.querySelector("section#filesystem > h3.title > p:first-of-type");
+            if (headerP) headerP.textContent = label;
+        };
+
+        this._handleEntryClick = async (entry, rawType, isMediaType) => {
             if (rawType === "system") return;
 
             if (rawType === "showDisks") {
@@ -255,7 +288,19 @@ class FilesystemDisplay {
 
             if (rawType === "up") {
                 if (!this._noTracking) {
-                    window.term[window.currentTerm].writelr("cd ..");
+                    const term = window.term && window.term[window.currentTerm];
+                    const idle = term && typeof term.isReadyForAutoCd === "function"
+                        ? await term.isReadyForAutoCd()
+                        : false;
+                    if (idle) {
+                        this._setFsHeaderMode("FILESYSTEM");
+                        term.writelr("cd ..");
+                    } else {
+                        this._setFsHeaderMode("FILESYSTEM (TERMINAL BUSY - BROWSE ONLY)");
+                        window.edex.fs.resolvePath(this.dirpath, "..").then(parentDir => {
+                            if (parentDir) this.readFS(parentDir);
+                        }).catch(() => {});
+                    }
                 } else {
                     window.edex.fs.resolvePath(this.dirpath, "..").then(parentDir => {
                         if (parentDir) this.readFS(parentDir);
@@ -274,7 +319,7 @@ class FilesystemDisplay {
             }
             if (kbDataset.isShiftOn === "true") {
                 if (entry.path) {
-                    window.term[window.currentTerm].write(window._escapeShellArg(entry.path));
+                    this._insertPathToTerminal(entry.path);
                 }
                 return;
             }
@@ -305,16 +350,52 @@ class FilesystemDisplay {
             }
 
             if (!this._noTracking) {
+                const term = window.term && window.term[window.currentTerm];
                 if (rawType === "dir" || rawType.endsWith("Dir")) {
-                    window.term[window.currentTerm].writelr("cd " + window._escapeShellArg(entry.name));
-                } else if (rawType === "disk" || rawType === "rom" || rawType === "usb") {
-                    if (this._platform === "win32") {
-                        window.term[window.currentTerm].writelr(String(entry.path || "").replace(/\\/g, ""));
+                    const hasCtrl = typeof window._hasTerminalControlChars === "function" &&
+                        (window._hasTerminalControlChars(entry.name) || window._hasTerminalControlChars(entry.path));
+                    if (hasCtrl) {
+                        this._warnControlChars("directory name", entry.name);
+                        this.readFS(entry.path);
+                        return;
+                    }
+                    const idle = term && typeof term.isReadyForAutoCd === "function"
+                        ? await term.isReadyForAutoCd()
+                        : false;
+                    if (idle) {
+                        this._setFsHeaderMode("FILESYSTEM");
+                        term.writelr("cd -- " + window._escapeShellArg(entry.name));
                     } else {
-                        window.term[window.currentTerm].writelr("cd " + window._escapeShellArg(entry.path || ""));
+                        this._setFsHeaderMode("FILESYSTEM (TERMINAL BUSY - BROWSE ONLY)");
+                        this.readFS(entry.path);
+                    }
+                } else if (rawType === "disk" || rawType === "rom" || rawType === "usb") {
+                    const targetDiskPath = String(entry.path || "");
+                    if (typeof window._hasTerminalControlChars === "function" && window._hasTerminalControlChars(targetDiskPath)) {
+                        this._warnControlChars("disk path", targetDiskPath);
+                        this.readFS(targetDiskPath);
+                        return;
+                    }
+                    const idle = term && typeof term.isReadyForAutoCd === "function"
+                        ? await term.isReadyForAutoCd()
+                        : false;
+                    if (!idle) {
+                        this._setFsHeaderMode("FILESYSTEM (TERMINAL BUSY - BROWSE ONLY)");
+                        this.readFS(targetDiskPath);
+                    } else if (this._platform === "win32") {
+                        const drive = targetDiskPath.replace(/\\/g, "");
+                        if (/^[A-Za-z]:$/.test(drive)) {
+                            this._setFsHeaderMode("FILESYSTEM");
+                            term.writelr(drive);
+                        } else {
+                            this.readFS(targetDiskPath);
+                        }
+                    } else {
+                        this._setFsHeaderMode("FILESYSTEM");
+                        term.writelr("cd -- " + window._escapeShellArg(targetDiskPath));
                     }
                 } else if (entry.path) {
-                    window.term[window.currentTerm].write(window._escapeShellArg(entry.path));
+                    this._insertPathToTerminal(entry.path);
                 }
             } else {
                 if (rawType === "dir" || rawType.endsWith("Dir")) {
@@ -322,7 +403,7 @@ class FilesystemDisplay {
                 } else if (rawType === "disk" || rawType === "rom" || rawType === "usb") {
                     this.readFS(entry.path);
                 } else if (entry.path) {
-                    window.term[window.currentTerm].write(window._escapeShellArg(entry.path));
+                    this._insertPathToTerminal(entry.path);
                 }
             }
         };

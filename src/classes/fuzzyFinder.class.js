@@ -149,8 +149,27 @@ class FuzzyFinder {
             return;
         }
 
-        window.term[window.currentTerm].write(window._escapeShellArg(filePath));
         this.disp.close();
+        if (typeof window._hasTerminalControlChars === "function" && window._hasTerminalControlChars(filePath)) {
+            const shown = typeof window._visualizeControlChars === "function"
+                ? window._visualizeControlChars(filePath)
+                : filePath;
+            const esc = typeof window._escapeHtml === "function" ? window._escapeHtml : s => String(s || "");
+            new Modal({
+                type: "warning",
+                title: "Blocked Unsafe Path Input",
+                message: `The selected path contains hidden control character(s) and was not sent to the terminal:<br/><code>${esc(shown)}</code>`
+            });
+            return;
+        }
+
+        const term = window.term && window.term[window.currentTerm];
+        const quoted = window._escapeShellArg(filePath);
+        if (term && typeof term.pasteText === "function") {
+            term.pasteText(quoted);
+        } else if (term) {
+            term.write(quoted);
+        }
     }
 }
 

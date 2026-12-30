@@ -82,6 +82,7 @@ function registerMainIpc(ctx) {
         fontsDir,
         expectedUiUrl,
         getExpectedWebContents,
+        getTerminalBySessionId,
         isWayland,
         getWin,
         getSettings,
@@ -464,6 +465,19 @@ function registerMainIpc(ctx) {
 
     // --- terminal ---
     handleSecure("terminal:spawn", () => spawnExtraTty());
+
+    handleSecure("terminal:getState", async (e, sessionId) => {
+        const sid = Number(sessionId);
+        if (!Number.isInteger(sid) || sid < 0 || sid > 4) {
+            return { ok: false, foregroundIdle: false };
+        }
+        const term = typeof getTerminalBySessionId === "function" ? getTerminalBySessionId(sid) : null;
+        if (!term || typeof term.isOwnedBy !== "function" || !term.isOwnedBy(e.sender, e.senderFrame)) {
+            return { ok: false, foregroundIdle: false };
+        }
+        const state = await term.getForegroundState();
+        return Object.assign({ ok: true }, state);
+    });
 
     // --- system ---
     handleSecure("system:uptime", () => Math.floor(os.uptime()));
