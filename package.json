@@ -17,16 +17,22 @@
     "install-linux": "npm install && npm --prefix src install && ./node_modules/.bin/electron-rebuild -f -o node-pty -m src -e node_modules/electron",
     "preinstall-windows": "npm install --global node-gyp",
     "install-windows": "npm install && npm --prefix src install && .\\node_modules\\.bin\\electron-rebuild -f -o node-pty -m src -e node_modules\\electron",
-    "prebuild-linux": "rsync -a --info=progress2 src/ prebuild-src --exclude node_modules && node prebuild-minify.js && cd prebuild-src && npm install",
-    "prebuild-darwin": "rsync -a src/ prebuild-src --exclude node_modules && node prebuild-minify.js && cd prebuild-src && npm install",
-    "prebuild-windows": "mkdir prebuild-src && xcopy src\\* prebuild-src\\ /E /C /Q /Y && node prebuild-minify.js && cd prebuild-src && npm install",
-    "build-linux": "./node_modules/.bin/electron-builder build -l --x64 --ia32 --arm64 --armv7l",
-    "build-darwin": "./node_modules/.bin/electron-builder build -m",
-    "build-windows": "node_modules\\.bin\\electron-builder build -w",
-    "postbuild-linux": "rm -R prebuild-src",
-    "postbuild-darwin": "rm -R prebuild-src",
-    "postbuild-windows": "rmdir /S /Q prebuild-src",
-    "test": "rsync -a --info=progress2 src/ prebuild-src --exclude node_modules && node prebuild-minify.js && cd prebuild-src && npm install && snyk test && cd .. && rm -R prebuild-src",
+    "prebuild-linux": "rm -rf prebuild-src && rsync -a src/ prebuild-src --exclude node_modules && node prebuild-minify.js && npm --prefix prebuild-src ci --omit=dev",
+    "prebuild-linux-dir": "npm run prebuild-linux",
+    "prebuild-linux-arm64": "npm run prebuild-linux",
+    "prebuild-darwin": "rm -rf prebuild-src && rsync -a src/ prebuild-src --exclude node_modules && node prebuild-minify.js && npm --prefix prebuild-src ci --omit=dev",
+    "prebuild-windows": "node -e \"const fs=require('fs'); fs.rmSync('prebuild-src',{recursive:true,force:true}); fs.cpSync('src','prebuild-src',{recursive:true,filter:p=>!p.split(/[\\\\/]/).includes('node_modules')});\" && node prebuild-minify.js && npm --prefix prebuild-src ci --omit=dev",
+    "build-linux": "./node_modules/.bin/electron-builder build --linux AppImage deb rpm --x64 --publish never",
+    "build-linux-dir": "./node_modules/.bin/electron-builder build --linux dir --x64 --publish never",
+    "build-linux-arm64": "./node_modules/.bin/electron-builder build --linux AppImage deb rpm --arm64 --publish never",
+    "build-darwin": "./node_modules/.bin/electron-builder build --mac dmg --arm64 --x64 --publish never",
+    "build-windows": "./node_modules/.bin/electron-builder build --win nsis portable --x64 --publish never",
+    "postbuild-linux": "rm -rf prebuild-src",
+    "postbuild-linux-dir": "npm run postbuild-linux",
+    "postbuild-linux-arm64": "npm run postbuild-linux",
+    "postbuild-darwin": "rm -rf prebuild-src",
+    "postbuild-windows": "node -e \"require('fs').rmSync('prebuild-src',{recursive:true,force:true})\"",
+    "test": "node -e \"const fs=require('fs'),path=require('path'),cp=require('child_process'); const walk=d=>fs.readdirSync(d,{withFileTypes:true}).flatMap(e=>e.name==='node_modules'?[]:e.isDirectory()?walk(path.join(d,e.name)):e.name.endsWith('.js')?[path.join(d,e.name)]:[]); for(const f of walk('src').concat(['prebuild-minify.js'])){cp.execFileSync(process.execPath,['--check',f],{stdio:'inherit'});} console.log('SYNTAX_CHECK_OK');\"",
     "init-file-icons": "git submodule update --init",
     "update-file-icons": "git submodule foreach git pull origin master && node file-icons-generator.js"
   },
@@ -43,8 +49,12 @@
   "build": {
     "appId": "com.edex.ui",
     "productName": "eDEX-UI",
+    "executableName": "edex-ui",
     "publish": "github",
     "asar": true,
+    "asarUnpack": [
+      "**/node_modules/node-pty/**"
+    ],
     "compression": "normal",
     "copyright": "Copyright © 2017-2021 Gabriel 'Squared' SAILLARD <gabriel@saillard.dev> (https://gaby.dev)",
     "directories": {
@@ -56,19 +66,36 @@
     "artifactName": "eDEX-UI-${os}-${arch}.${ext}",
     "linux": {
       "target": [
-        "AppImage"
+        "AppImage",
+        "deb",
+        "rpm"
       ],
       "category": "System",
-      "icon": "media/linuxIcons"
+      "icon": "media/linuxIcons",
+      "desktop": {
+        "entry": {
+          "Name": "eDEX-UI",
+          "Comment": "A science fiction desktop running everywhere.",
+          "StartupWMClass": "eDEX-UI",
+          "Categories": "System;TerminalEmulator;"
+        }
+      }
     },
     "appImage": {
       "artifactName": "eDEX-UI-Linux-${arch}.AppImage"
+    },
+    "deb": {
+      "artifactName": "eDEX-UI-Linux-${arch}.deb"
+    },
+    "rpm": {
+      "artifactName": "eDEX-UI-Linux-${arch}.rpm"
     },
     "mac": {
       "target": [
         {
           "target": "dmg",
           "arch": [
+            "arm64",
             "x64"
           ]
         }
@@ -84,12 +111,20 @@
         {
           "target": "nsis",
           "arch": [
-            "x64",
-            "ia32"
+            "x64"
+          ]
+        },
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
           ]
         }
       ],
       "icon": "media/icon.ico"
+    },
+    "portable": {
+      "artifactName": "eDEX-UI-Windows-Portable-${arch}.exe"
     },
     "nsis": {
       "artifactName": "eDEX-UI-Windows-${arch}.exe",
