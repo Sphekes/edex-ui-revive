@@ -191,6 +191,18 @@ function registerMainIpc(ctx) {
     let geoLookup = { get: () => null };
     let geoProvider = "loading";
     let geoInitGeneration = 0;
+    let activeGeoAbortController = null;
+
+    const abortActiveGeoip = (reason = "GeoIP download cancelled") => {
+        if (!activeGeoAbortController) return;
+        const controller = activeGeoAbortController;
+        activeGeoAbortController = null;
+        try {
+            controller.abort(new Error(reason));
+        } catch {
+            try { controller.abort(); } catch {}
+        }
+    };
 
     const broadcastGeoStatus = () => {
         for (const bw of BrowserWindow.getAllWindows()) {
@@ -202,8 +214,12 @@ function registerMainIpc(ctx) {
 
     const initGeoip = settings => {
         const gen = ++geoInitGeneration;
+        abortActiveGeoip("GeoIP reinitialized");
+        const controller = new AbortController();
+        activeGeoAbortController = controller;
+
         const applyResult = res => {
-            if (gen !== geoInitGeneration || !res || !res.lookup) return;
+            if (gen !== geoInitGeneration || controller.signal.aborted || !res || !res.lookup) return;
             geoLookup = res.lookup;
             geoProvider = res.provider || "none";
             if (geoProvider === "none") {
@@ -217,6 +233,9 @@ function registerMainIpc(ctx) {
         const manager = new GeoIPManager({
             cacheDir: path.join(userDataDir, "geoIPcache"),
             settings: settings || {},
+            signal: controller.signal,
+            isOffline: () => Boolean((getSettings() || {}).offlineMode === true),
+            resolveLocalAddress: () => resolveStrictBoundLocalAddress(getSettings() || {}),
             logger: (level, msg) => {
                 if (typeof signale[level] === "function") {
                     signale[level](msg);
@@ -392,11 +411,18 @@ function registerMainIpc(ctx) {
         });
         setSettings(merged);
 
+        const offlineTurnedOn = (existing.offlineMode !== true && merged.offlineMode === true);
+        if (offlineTurnedOn) {
+            geoInitGeneration += 1;
+            abortActiveGeoip("Offline mode enabled");
+        }
+
         const geoChanged = (
             existing.maxmindAccountId !== merged.maxmindAccountId ||
             existing.maxmindLicenseKey !== merged.maxmindLicenseKey ||
             existing.geoipDbPath !== merged.geoipDbPath ||
-            (existing.offlineMode === true && merged.offlineMode !== true)
+            existing.offlineMode !== merged.offlineMode ||
+            String(existing.iface || "").trim() !== String(merged.iface || "").trim()
         );
         if (geoChanged) {
             initGeoip(merged);
@@ -968,6 +994,11 @@ function registerMainIpc(ctx) {
             return Promise.resolve({ ok: true, skipped: true });
         }
 
+        const bindCheck = resolveStrictBoundLocalAddress(settings);
+        if (bindCheck.blocked) {
+            return Promise.resolve({ ok: false, error: bindCheck.error });
+        }
+
         const current = app.getVersion();
         return new Promise(resolve => {
             let settled = false;
@@ -977,14 +1008,21 @@ function registerMainIpc(ctx) {
                 resolve(payload);
             };
 
-            const req = https.get({
+            const reqOpts = {
                 protocol: "https:",
                 host: "api.github.com",
                 path: "/repos/GitSquared/edex-ui/releases/latest",
+                agent: netHttpsAgent,
                 headers: {
                     "User-Agent": "eDEX-UI UpdateChecker"
                 }
-            }, res => {
+            };
+            if (bindCheck.localAddress) {
+                reqOpts.localAddress = bindCheck.localAddress;
+                reqOpts.family = 4;
+            }
+
+            const req = https.get(reqOpts, res => {
                 if (res.statusCode !== 200) {
                     res.resume();
                     finish({ ok: false, error: `HTTP ${res.statusCode}` });
@@ -1046,6 +1084,8 @@ function registerMainIpc(ctx) {
 
     return {
         closeAllWatchers: () => {
+            geoInitGeneration += 1;
+            abortActiveGeoip("Application closing");
             for (const wcId of Array.from(dirWatchers.keys())) {
                 closeWatcherFor(wcId);
             }

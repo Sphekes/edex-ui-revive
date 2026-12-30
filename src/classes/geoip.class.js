@@ -19,8 +19,7 @@ const DEFAULT_MAX_DATABASE_BYTES = 512 * 1024 * 1024;
 const DEFAULT_MAXMIND_ALLOWED_HOSTS = [
     "download.maxmind.com",
     ".maxmind.com",
-    ".r2.cloudflarestorage.com",
-    ".s3.amazonaws.com"
+    "mm-prod-geoip-databases.a2649acb697e2c09b632799562c076f2.r2.cloudflarestorage.com"
 ];
 const DEFAULT_DBIP_ALLOWED_HOSTS = [
     "download.db-ip.com",
@@ -198,8 +197,43 @@ class GeoIPManager {
             : !(options.maxmindUrl && /^http:\/\/(127\.0\.0\.1|localhost|\[::1\])(?::|\/|$)/i.test(options.maxmindUrl))
                 && !(options.dbipBaseUrl && /^http:\/\/(127\.0\.0\.1|localhost|\[::1\])(?::|\/|$)/i.test(options.dbipBaseUrl));
         this.now = typeof options.now === "function" ? options.now : () => Date.now();
+        this.signal = options.signal || null;
+        this.isOffline = typeof options.isOffline === "function"
+            ? options.isOffline
+            : () => Boolean(this.settings && this.settings.offlineMode === true);
+        this.resolveLocalAddress = typeof options.resolveLocalAddress === "function"
+            ? options.resolveLocalAddress
+            : null;
         this.metaPath = path.join(this.cacheDir, "geoip-meta.json");
         this._bgRefreshing = false;
+    }
+
+    _makeAbortError(code = "GEOIP_ABORTED", message = "GeoIP download aborted") {
+        const err = new Error(message);
+        err.code = code;
+        err.nonRetryable = true;
+        return err;
+    }
+
+    _checkCanFetch(deadline) {
+        if (this.signal && this.signal.aborted) {
+            const reason = this.signal.reason;
+            if (reason instanceof Error) {
+                reason.nonRetryable = true;
+                throw reason;
+            }
+            throw this._makeAbortError("GEOIP_ABORTED", "GeoIP download aborted");
+        }
+        if (this.isOffline()) {
+            throw this._makeAbortError("GEOIP_OFFLINE", "Offline mode enabled");
+        }
+        if (Number.isFinite(deadline) && Date.now() >= deadline) {
+            throw this._makeAbortError("GEOIP_TIMEOUT", "GeoIP download timed out");
+        }
+    }
+
+    _isAbortedOrOffline() {
+        return Boolean((this.signal && this.signal.aborted) || this.isOffline());
     }
 
     _getMaxmind() {
@@ -337,16 +371,39 @@ class GeoIPManager {
         });
         const remainingMs = Math.max(1, deadline - Date.now());
         const timer = setTimeout(() => {
-            const err = new Error("GeoIP download timed out");
+            const err = this._makeAbortError("GEOIP_TIMEOUT", "GeoIP download timed out");
             limiter.destroy(err);
             try { readableStream.destroy(err); } catch {}
         }, remainingMs);
         if (typeof timer.unref === "function") timer.unref();
 
-        const clearDeadline = () => clearTimeout(timer);
-        limiter.once("close", clearDeadline);
-        limiter.once("end", clearDeadline);
-        limiter.once("error", clearDeadline);
+        let onAbort = null;
+        if (this.signal && typeof this.signal.addEventListener === "function") {
+            onAbort = () => {
+                const err = (this.signal.reason instanceof Error)
+                    ? this.signal.reason
+                    : this._makeAbortError("GEOIP_ABORTED", "GeoIP download aborted");
+                err.nonRetryable = true;
+                limiter.destroy(err);
+                try { readableStream.destroy(err); } catch {}
+            };
+            if (this.signal.aborted) {
+                onAbort();
+            } else {
+                this.signal.addEventListener("abort", onAbort, { once: true });
+            }
+        }
+
+        const cleanupGuards = () => {
+            clearTimeout(timer);
+            if (onAbort && this.signal && typeof this.signal.removeEventListener === "function") {
+                this.signal.removeEventListener("abort", onAbort);
+                onAbort = null;
+            }
+        };
+        limiter.once("close", cleanupGuards);
+        limiter.once("end", cleanupGuards);
+        limiter.once("error", cleanupGuards);
         readableStream.on("error", err => {
             limiter.destroy(err);
         });
@@ -359,9 +416,29 @@ class GeoIPManager {
             const requireHttps = reqCtx.requireHttps !== undefined ? Boolean(reqCtx.requireHttps) : this.requireHttps;
             const allowedHosts = reqCtx.allowedHosts;
             const deadline = Number.isFinite(reqCtx.deadline) ? reqCtx.deadline : (Date.now() + this.totalTimeoutMs);
+
+            try {
+                this._checkCanFetch(deadline);
+            } catch (err) {
+                reject(err);
+                return;
+            }
+
+            let localAddress;
+            if (this.resolveLocalAddress) {
+                const bind = this.resolveLocalAddress();
+                if (bind && bind.blocked) {
+                    reject(this._makeAbortError("GEOIP_IFACE_BLOCKED", bind.error || "Configured network interface is unavailable"));
+                    return;
+                }
+                if (bind && typeof bind.localAddress === "string" && bind.localAddress) {
+                    localAddress = bind.localAddress;
+                }
+            }
+
             const remainingMs = deadline - Date.now();
             if (remainingMs <= 0) {
-                reject(new Error("GeoIP download timed out"));
+                reject(this._makeAbortError("GEOIP_TIMEOUT", "GeoIP download timed out"));
                 return;
             }
 
@@ -388,19 +465,46 @@ class GeoIPManager {
 
             const client = currentUrl.protocol === "https:" ? https : http;
             const reqHeaders = Object.assign({ "User-Agent": "eDEX-UI GeoIPManager" }, headers);
+            const reqOpts = { headers: reqHeaders };
+            if (localAddress) {
+                reqOpts.localAddress = localAddress;
+                reqOpts.family = 4;
+            }
             const maxCompressed = this.maxCompressedBytes;
             let settled = false;
+            let req = null;
+            let deadlineTimer = null;
+            let onAbort = null;
+
+            const cleanupListeners = () => {
+                if (deadlineTimer) {
+                    clearTimeout(deadlineTimer);
+                    deadlineTimer = null;
+                }
+                if (onAbort && this.signal && typeof this.signal.removeEventListener === "function") {
+                    this.signal.removeEventListener("abort", onAbort);
+                    onAbort = null;
+                }
+            };
 
             const fail = err => {
                 if (settled) return;
                 settled = true;
+                cleanupListeners();
                 reject(err);
             };
 
-            const req = client.get(currentUrl, { headers: reqHeaders }, res => {
+            req = client.get(currentUrl, reqOpts, res => {
                 const status = res.statusCode || 0;
                 if ([301, 302, 303, 307, 308].includes(status) && res.headers.location) {
                     res.resume();
+                    cleanupListeners();
+                    try {
+                        this._checkCanFetch(deadline);
+                    } catch (err) {
+                        fail(err);
+                        return;
+                    }
                     if (redirectsLeft <= 0) {
                         fail(new Error("Too many redirects"));
                         return;
@@ -466,12 +570,45 @@ class GeoIPManager {
                     }
                 }
 
+                try {
+                    this._checkCanFetch(deadline);
+                } catch (err) {
+                    res.resume();
+                    req.destroy();
+                    fail(err);
+                    return;
+                }
+
                 settled = true;
+                cleanupListeners();
                 res.on("close", () => {
                     if (!req.destroyed) req.destroy();
                 });
                 resolve(this._wrapWithDownloadGuards(res, deadline));
             });
+
+            deadlineTimer = setTimeout(() => {
+                const err = this._makeAbortError("GEOIP_TIMEOUT", "GeoIP download timed out");
+                try { req.destroy(err); } catch {}
+                fail(err);
+            }, Math.max(1, deadline - Date.now()));
+            if (typeof deadlineTimer.unref === "function") deadlineTimer.unref();
+
+            if (this.signal && typeof this.signal.addEventListener === "function") {
+                onAbort = () => {
+                    const err = (this.signal.reason instanceof Error)
+                        ? this.signal.reason
+                        : this._makeAbortError("GEOIP_ABORTED", "GeoIP download aborted");
+                    err.nonRetryable = true;
+                    try { req.destroy(err); } catch {}
+                    fail(err);
+                };
+                if (this.signal.aborted) {
+                    onAbort();
+                    return;
+                }
+                this.signal.addEventListener("abort", onAbort, { once: true });
+            }
 
             req.setTimeout(Math.max(1, Math.min(this.timeoutMs, remainingMs)), () => {
                 req.destroy();
@@ -479,6 +616,10 @@ class GeoIPManager {
             });
 
             req.on("error", err => {
+                if (err && err.nonRetryable) {
+                    fail(err);
+                    return;
+                }
                 fail(new Error(err && err.code ? `Network error (${err.code})` : "Network error"));
             });
         });
@@ -733,6 +874,12 @@ class GeoIPManager {
             }
         );
         await this._extractMmdbFromTarGz(stream, tmpPath);
+        try {
+            this._checkCanFetch(deadline);
+        } catch (err) {
+            try { fs.unlinkSync(tmpPath); } catch {}
+            throw err;
+        }
         const lookup = await this._validateAndInstall(tmpPath, finalPath);
         this._writeMeta("maxmind", "GeoLite2-City.mmdb");
         return { lookup, provider: "maxmind", dbPath: finalPath };
@@ -745,8 +892,10 @@ class GeoIPManager {
         let lastErr = new Error("DB-IP unavailable");
 
         for (let offset = 0; offset < 3; offset++) {
-            if (Date.now() >= deadline) {
-                lastErr = new Error("GeoIP download timed out");
+            try {
+                this._checkCanFetch(deadline);
+            } catch (err) {
+                lastErr = err;
                 break;
             }
             const d = new Date(Date.UTC(baseDate.getUTCFullYear(), baseDate.getUTCMonth() - offset, 1));
@@ -761,28 +910,39 @@ class GeoIPManager {
                     deadline
                 });
                 await this._extractMmdbFromGz(stream, tmpPath);
+                this._checkCanFetch(deadline);
                 const lookup = await this._validateAndInstall(tmpPath, finalPath);
                 this._writeMeta("db-ip", "dbip-city-lite.mmdb");
                 return { lookup, provider: "db-ip", dbPath: finalPath };
             } catch (err) {
                 try { fs.unlinkSync(tmpPath); } catch {}
                 lastErr = err;
+                if ((err && err.nonRetryable) || this._isAbortedOrOffline() || Date.now() >= deadline) {
+                    break;
+                }
             }
         }
         throw lastErr;
     }
 
     _scheduleBackgroundRefresh(taskFn, onUpdate, label) {
-        if (this._bgRefreshing) return;
+        if (this._bgRefreshing || this._isAbortedOrOffline()) return;
         this._bgRefreshing = true;
         Promise.resolve()
-            .then(taskFn)
+            .then(() => {
+                if (this._isAbortedOrOffline()) {
+                    throw this._makeAbortError("GEOIP_ABORTED", "GeoIP refresh cancelled");
+                }
+                return taskFn();
+            })
             .then(res => {
+                if (this._isAbortedOrOffline()) return;
                 if (typeof onUpdate === "function") {
                     try { onUpdate(res); } catch {}
                 }
             })
             .catch(err => {
+                if (err && err.nonRetryable) return;
                 this._log("note", `NetStat: Background GeoIP refresh failed for ${label} (${err.message || err})`);
             })
             .finally(() => {
@@ -893,7 +1053,7 @@ class GeoIPManager {
             return anyCached;
         }
 
-        if (!isOfflineMode) {
+        if (!isOfflineMode && !this._isAbortedOrOffline()) {
             try {
                 return await this._downloadDbip();
             } catch (err) {
@@ -914,6 +1074,7 @@ class GeoIPManager {
 module.exports = {
     GeoIPManager,
     DEFAULT_MAXMIND_URL,
+    DEFAULT_MAXMIND_ALLOWED_HOSTS,
     DEFAULT_DBIP_BASE_URL,
     DEFAULT_TOTAL_TIMEOUT_MS,
     DEFAULT_MAX_COMPRESSED_BYTES,

@@ -1014,7 +1014,7 @@ window.openSettings = async () => {
                     </tr>
                     <tr>
                         <td>iface</td>
-                        <td>Override the interface used for network monitoring (strictly fails offline when unavailable)</td>
+                        <td>Override the interface used for monitoring, GeoIP downloads, and update checks (strictly fails offline when unavailable)</td>
                         <td><select id="settingsEditor-iface">
                             ${ifaces}
                         </select></td>
