@@ -1,5 +1,8 @@
 class UpdateChecker {
     constructor() {
+        if (typeof window !== "undefined" && window.settings && window.settings.checkForUpdates !== true) {
+            return;
+        }
         let https = require("https");
         let electron = require("electron");
         let remote = require("@electron/remote");

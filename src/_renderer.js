@@ -557,7 +557,9 @@ async function initUI() {
 
     await _delay(200);
 
-    window.updateCheck = new UpdateChecker();
+    if (window.settings.checkForUpdates === true) {
+        window.updateCheck = new UpdateChecker();
+    }
 }
 
 window.themeChanger = theme => {
@@ -719,6 +721,14 @@ window.openSettings = async () => {
                         <td>termFontSize</td>
                         <td>Size of the terminal text in pixels</td>
                         <td><input type="number" id="settingsEditor-termFontSize" value="${window.settings.termFontSize}"></td>
+                    </tr>
+                    <tr>
+                        <td>checkForUpdates</td>
+                        <td>Check GitHub for new releases on startup (disabled by default until new repo is published)</td>
+                        <td><select id="settingsEditor-checkForUpdates">
+                            <option>${window.settings.checkForUpdates === true}</option>
+                            <option>${!(window.settings.checkForUpdates === true)}</option>
+                        </select></td>
                     </tr>
                     <tr>
                         <td>audio</td>
@@ -895,6 +905,7 @@ window.writeSettingsFile = () => {
         keyboard: document.getElementById("settingsEditor-keyboard").value,
         theme: document.getElementById("settingsEditor-theme").value,
         termFontSize: Number(document.getElementById("settingsEditor-termFontSize").value),
+        checkForUpdates: (document.getElementById("settingsEditor-checkForUpdates").value === "true"),
         audio: (document.getElementById("settingsEditor-audio").value === "true"),
         audioVolume: Number(document.getElementById("settingsEditor-audioVolume").value),
         disableFeedbackAudio: (document.getElementById("settingsEditor-disableFeedbackAudio").value === "true"),
