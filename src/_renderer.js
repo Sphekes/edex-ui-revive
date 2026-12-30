@@ -141,6 +141,17 @@ window.edex.window.onVisibilityChange(state => {
     window._mainWinHidden = Boolean(state && state.hidden);
     window._syncBackgroundPause();
 });
+if (window.edex.config && typeof window.edex.config.onSettingsChanged === "function") {
+    window.edex.config.onSettingsChanged(nextSettings => {
+        if (!nextSettings || typeof nextSettings !== "object") return;
+        const nointroOverride = window.settings ? window.settings.nointroOverride : undefined;
+        const nocursorOverride = window.settings ? window.settings.nocursorOverride : undefined;
+        window.settings = Object.assign({}, nextSettings, { nointroOverride, nocursorOverride });
+        if (window.mods && window.mods.netstat && typeof window.mods.netstat.onPolicyChange === "function") {
+            window.mods.netstat.onPolicyChange();
+        }
+    });
+}
 document.addEventListener("visibilitychange", () => {
     window._syncBackgroundPause();
 });

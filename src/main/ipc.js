@@ -233,6 +233,58 @@ function registerMainIpc(ctx) {
         }
     };
 
+    const getSettingsFileSig = () => {
+        try {
+            const st = fs.statSync(settingsFile);
+            return `${st.dev}:${st.ino}:${st.mtimeMs}:${st.size}`;
+        } catch {
+            return "";
+        }
+    };
+
+    let lastSettingsStatSig = getSettingsFileSig();
+    let settingsWatcher = null;
+    let settingsWatchTimer = null;
+
+    const broadcastSettingsChanged = sanitized => {
+        for (const bw of BrowserWindow.getAllWindows()) {
+            if (bw && !bw.isDestroyed() && bw.webContents && !bw.webContents.isDestroyed()) {
+                bw.webContents.send("config:settings-changed", sanitized);
+            }
+        }
+    };
+
+    const refreshSettingsFromDiskIfChanged = (force = false) => {
+        const sig = getSettingsFileSig();
+        if (!force && (!sig || sig === lastSettingsStatSig)) {
+            return getSettings() || {};
+        }
+        const disk = readJsonSafe(settingsFile, null);
+        if (!disk || typeof disk !== "object" || Array.isArray(disk)) {
+            return getSettings() || {};
+        }
+        const prev = getSettings() || {};
+        lastSettingsStatSig = sig;
+        const offlineChanged = (prev.offlineMode === true) !== (disk.offlineMode === true);
+        const ifaceChanged = String(prev.iface || "").trim() !== String(disk.iface || "").trim();
+        const geoChanged = (
+            prev.maxmindAccountId !== disk.maxmindAccountId ||
+            prev.maxmindLicenseKey !== disk.maxmindLicenseKey ||
+            prev.geoipDbPath !== disk.geoipDbPath ||
+            offlineChanged ||
+            ifaceChanged
+        );
+        setSettings(disk);
+        if (offlineChanged || ifaceChanged) {
+            cancelAllInFlightNet(disk.offlineMode === true ? "Offline mode enabled" : "Network interface changed");
+        }
+        if (geoChanged) {
+            initGeoip(disk);
+        }
+        broadcastSettingsChanged(sanitizeSettingsForRenderer(disk));
+        return disk;
+    };
+
     const initGeoip = settings => {
         const gen = ++geoInitGeneration;
         abortActiveGeoip("GeoIP reinitialized");
@@ -255,8 +307,8 @@ function registerMainIpc(ctx) {
             cacheDir: path.join(userDataDir, "geoIPcache"),
             settings: settings || {},
             signal: controller.signal,
-            isOffline: () => Boolean((getSettings() || {}).offlineMode === true),
-            resolveLocalAddress: () => resolveStrictBoundLocalAddress(getSettings() || {}),
+            isOffline: () => Boolean(refreshSettingsFromDiskIfChanged(false).offlineMode === true),
+            resolveLocalAddress: () => resolveStrictBoundLocalAddress(refreshSettingsFromDiskIfChanged(false)),
             logger: (level, msg) => {
                 if (typeof signale[level] === "function") {
                     signale[level](msg);
@@ -272,6 +324,29 @@ function registerMainIpc(ctx) {
     };
 
     initGeoip(getSettings());
+
+    try {
+        const settingsDir = path.dirname(settingsFile);
+        const settingsBaseName = path.basename(settingsFile);
+        if (fs.existsSync(settingsDir)) {
+            settingsWatcher = fs.watch(settingsDir, (eventType, filename) => {
+                if (filename && String(filename) !== settingsBaseName) return;
+                if (settingsWatchTimer) clearTimeout(settingsWatchTimer);
+                settingsWatchTimer = setTimeout(() => {
+                    settingsWatchTimer = null;
+                    refreshSettingsFromDiskIfChanged(false);
+                }, 50);
+                if (typeof settingsWatchTimer.unref === "function") settingsWatchTimer.unref();
+            });
+            settingsWatcher.on("error", () => {
+                if (settingsWatcher) {
+                    try { settingsWatcher.close(); } catch {}
+                    settingsWatcher = null;
+                }
+            });
+            if (typeof settingsWatcher.unref === "function") settingsWatcher.unref();
+        }
+    } catch {}
 
     const lookupGeoCoords = ip => {
         if (typeof ip !== "string" || ip.length === 0 || ip.length > 64) return null;
@@ -416,7 +491,7 @@ function registerMainIpc(ctx) {
 
     // --- config ---
     handleSecure("config:getSettings", () => {
-        const raw = readJsonSafe(settingsFile, getSettings() || {});
+        const raw = refreshSettingsFromDiskIfChanged(false);
         return sanitizeSettingsForRenderer(raw);
     });
 
@@ -424,12 +499,13 @@ function registerMainIpc(ctx) {
         if (!patch || typeof patch !== "object") {
             return { ok: false, error: "Invalid settings payload." };
         }
-        const existing = readJsonSafe(settingsFile, getSettings() || {});
+        const existing = refreshSettingsFromDiskIfChanged(false);
         const merged = mergeSettingsPreservingSecrets(existing, patch);
         atomicWriteFileSync(settingsFile, JSON.stringify(merged, "", 4), {
             encoding: "utf-8",
             mode: 0o600
         });
+        lastSettingsStatSig = getSettingsFileSig();
         setSettings(merged);
 
         const offlineTurnedOn = (existing.offlineMode !== true && merged.offlineMode === true);
@@ -592,6 +668,7 @@ function registerMainIpc(ctx) {
             encoding: "utf-8",
             mode: 0o600
         });
+        lastSettingsStatSig = getSettingsFileSig();
         setSettings(merged);
         return { ok: true };
     });
@@ -922,7 +999,7 @@ function registerMainIpc(ctx) {
             return Promise.resolve({ ok: false, error: "Disallowed ping port" });
         }
 
-        const bindCheck = resolveStrictBoundLocalAddress(getSettings() || {}, requestedLocal);
+        const bindCheck = resolveStrictBoundLocalAddress(refreshSettingsFromDiskIfChanged(false), requestedLocal);
         if (bindCheck.blocked) {
             return Promise.resolve({ ok: false, error: bindCheck.error });
         }
@@ -969,7 +1046,7 @@ function registerMainIpc(ctx) {
             ? opts.localAddress.trim()
             : undefined;
 
-        const bindCheck = resolveStrictBoundLocalAddress(getSettings() || {}, requestedLocal);
+        const bindCheck = resolveStrictBoundLocalAddress(refreshSettingsFromDiskIfChanged(false), requestedLocal);
         if (bindCheck.blocked) {
             return Promise.resolve({ ok: false, error: bindCheck.error });
         }
@@ -1049,7 +1126,7 @@ function registerMainIpc(ctx) {
     });
 
     handleSecure("net:checkForUpdates", () => {
-        const settings = getSettings() || {};
+        const settings = refreshSettingsFromDiskIfChanged(false);
         if (settings.offlineMode === true || settings.checkForUpdates !== true) {
             return Promise.resolve({ ok: true, skipped: true });
         }
@@ -1163,6 +1240,14 @@ function registerMainIpc(ctx) {
 
     return {
         closeAllWatchers: () => {
+            if (settingsWatchTimer) {
+                clearTimeout(settingsWatchTimer);
+                settingsWatchTimer = null;
+            }
+            if (settingsWatcher) {
+                try { settingsWatcher.close(); } catch {}
+                settingsWatcher = null;
+            }
             cancelAllInFlightNet("Application closing");
             for (const wcId of Array.from(dirWatchers.keys())) {
                 closeWatcherFor(wcId);
