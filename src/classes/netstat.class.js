@@ -25,7 +25,8 @@ class Netstat {
         </div>`;
 
         this.offline = false;
-        this.lastconn = {finished: false}; // Prevent geoip lookup attempt until maxminddb is loaded
+        this.lastconn = null;
+        this._ipFetchInFlight = false;
         this.iface = null;
         this.internalIPv4 = null;
         this.ipinfo = {
@@ -46,23 +47,38 @@ class Netstat {
             this.updateInfo();
         }, 2000);
 
-        // Init GeoIP integrated backend
+        // Init four-tier GeoIP backend (decoupled from public IP lookup)
         this.geoLookup = {
             get: () => null
         };
-        let geolite2 = require("geolite2-redist");
-        let maxmind = require("maxmind");
-        geolite2.downloadDbs(require("path").join(require("@electron/remote").app.getPath("userData"), "geoIPcache")).then(() => {
-            return geolite2.open('GeoLite2-City', path => {
-                return maxmind.open(path);
-            });
-        }).then(lookup => {
-            this.geoLookup = lookup;
-            this.lastconn.finished = true;
-        }).catch(e => {
-            const electron = require("electron");
-            electron.ipcRenderer.send("log", "note", `NetStat: GeoIP database unavailable (${e.message || e})`);
-            this.lastconn.finished = true;
+        this.geoProvider = "loading";
+
+        const path = require("path");
+        const electron = require("electron");
+        const { GeoIPManager } = require(path.join(__dirname, "classes", "geoip.class.js"));
+        const logFn = (level, msg) => electron.ipcRenderer.send("log", level, msg);
+        const applyGeoResult = res => {
+            if (!res || !res.lookup) return;
+            this.geoLookup = res.lookup;
+            this.geoProvider = res.provider || "none";
+            if (this.geoProvider === "none") {
+                logFn("note", "NetStat: GeoIP running in fallback mode (no database)");
+            } else {
+                logFn("info", `NetStat: GeoIP ready (provider: ${this.geoProvider})`);
+            }
+            if (this.ipinfo && this.ipinfo.ip) {
+                const loc = this.geoLookup.get(this.ipinfo.ip);
+                this.ipinfo.geo = (loc && loc.location) ? loc.location : null;
+            }
+        };
+
+        this.geoipManager = new GeoIPManager({
+            cacheDir: path.join(require("@electron/remote").app.getPath("userData"), "geoIPcache"),
+            settings: window.settings || {},
+            logger: logFn
+        });
+        this.geoipManager.init(applyGeoResult).then(applyGeoResult).catch(() => {
+            applyGeoResult({ lookup: { get: () => null }, provider: "none", dbPath: null });
         });
     }
     updateInfo() {
@@ -123,7 +139,8 @@ class Netstat {
             if (net.ip4 === "127.0.0.1") {
                 offline = true;
             } else {
-                if (this.runsBeforeGeoIPUpdate === 0 && this.lastconn.finished) {
+                if (this.runsBeforeGeoIPUpdate === 0 && !this._ipFetchInFlight) {
+                    this._ipFetchInFlight = true;
                     const ipReqOpts = {
                         host: "myexternalip.com",
                         port: 443,
@@ -131,14 +148,23 @@ class Netstat {
                         agent: this._httpsAgent
                     };
                     if (useBoundLocal) ipReqOpts.localAddress = net.ip4;
-                    this.lastconn = require("https").get(ipReqOpts, res => {
+                    const finishIpReq = () => {
+                        this._ipFetchInFlight = false;
+                    };
+                    const ipReq = require("https").get(ipReqOpts, res => {
                         let rawData = "";
                         res.on("data", chunk => {
                             rawData += chunk;
                         });
+                        res.on("error", () => {
+                            finishIpReq();
+                        });
                         res.on("end", () => {
                             try {
                                 let data = JSON.parse(rawData);
+                                if (typeof data.ip !== "string" || !data.ip) {
+                                    throw new Error("Missing IP field");
+                                }
                                 const loc = this.geoLookup.get(data.ip);
                                 this.ipinfo = {
                                     ip: data.ip,
@@ -151,17 +177,26 @@ class Netstat {
                                 this.runsBeforeGeoIPUpdate = 10;
                             } catch(e) {
                                 this.failedAttempts[e] = (this.failedAttempts[e] || 0) + 1;
-                                if (this.failedAttempts[e] > 2) return false;
-                                console.warn(e);
-                                console.info(rawData.toString());
-                                let electron = require("electron");
-                                electron.ipcRenderer.send("log", "note", "NetStat: Error parsing data from myexternalip.com");
-                                electron.ipcRenderer.send("log", "debug", `Error: ${e}`);
+                                if (this.failedAttempts[e] <= 2) {
+                                    console.warn(e);
+                                    console.info(rawData.toString());
+                                    let electron = require("electron");
+                                    electron.ipcRenderer.send("log", "note", "NetStat: Error parsing data from myexternalip.com");
+                                    electron.ipcRenderer.send("log", "debug", `Error: ${e}`);
+                                }
+                            } finally {
+                                finishIpReq();
                             }
                         });
-                    }).on("error", e => {
-                        // Drop it
                     });
+                    ipReq.setTimeout(10000, () => {
+                        ipReq.destroy();
+                        finishIpReq();
+                    });
+                    ipReq.on("error", () => {
+                        finishIpReq();
+                    });
+                    this.lastconn = ipReq;
                 } else if (this.runsBeforeGeoIPUpdate !== 0) {
                     this.runsBeforeGeoIPUpdate = this.runsBeforeGeoIPUpdate - 1;
                 }

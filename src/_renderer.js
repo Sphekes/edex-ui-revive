@@ -627,27 +627,27 @@ window.openSettings = async () => {
                     <tr>
                         <td>shell</td>
                         <td>The program to run as a terminal emulator</td>
-                        <td><input type="text" id="settingsEditor-shell" value="${window.settings.shell}"></td>
+                        <td><input type="text" id="settingsEditor-shell" value="${window._escapeHtml(String(window.settings.shell || ''))}"></td>
                     </tr>
                     <tr>
                         <td>shellArgs</td>
                         <td>Arguments to pass to the shell</td>
-                        <td><input type="text" id="settingsEditor-shellArgs" value="${window.settings.shellArgs || ''}"></td>
+                        <td><input type="text" id="settingsEditor-shellArgs" value="${window._escapeHtml(String(window.settings.shellArgs || ''))}"></td>
                     </tr>
                     <tr>
                         <td>cwd</td>
                         <td>Working Directory to start in</td>
-                        <td><input type="text" id="settingsEditor-cwd" value="${window.settings.cwd}"></td>
+                        <td><input type="text" id="settingsEditor-cwd" value="${window._escapeHtml(String(window.settings.cwd || ''))}"></td>
                     </tr>
                     <tr>
                         <td>env</td>
                         <td>Custom shell environment override</td>
-                        <td><input type="text" id="settingsEditor-env" value="${window.settings.env}"></td>
+                        <td><input type="text" id="settingsEditor-env" value="${window._escapeHtml(String(window.settings.env || ''))}"></td>
                     </tr>
                     <tr>
                         <td>username</td>
                         <td>Custom username to display at boot</td>
-                        <td><input type="text" id="settingsEditor-username" value="${window.settings.username}"></td>
+                        <td><input type="text" id="settingsEditor-username" value="${window._escapeHtml(String(window.settings.username || ''))}"></td>
                     </tr>
                     <tr>
                         <td>keyboard</td>
@@ -693,13 +693,28 @@ window.openSettings = async () => {
                     </tr>
                     <tr>
                         <td>port</td>
-                        <td>Local port to use for UI-shell connection</td>
-                        <td><input type="number" id="settingsEditor-port" value="${window.settings.port}"></td>
+                        <td>Legacy setting (unused; terminal now uses IPC)</td>
+                        <td><input type="number" id="settingsEditor-port" value="${window._escapeHtml(String(window.settings.port ?? 3000))}"></td>
                     </tr>
                     <tr>
                         <td>pingAddr</td>
                         <td>IPv4 address to test Internet connectivity</td>
-                        <td><input type="text" id="settingsEditor-pingAddr" value="${window.settings.pingAddr || "1.1.1.1"}"></td>
+                        <td><input type="text" id="settingsEditor-pingAddr" value="${window._escapeHtml(String(window.settings.pingAddr || '1.1.1.1'))}"></td>
+                    </tr>
+                    <tr>
+                        <td>maxmindAccountId</td>
+                        <td>MaxMind Account ID for GeoLite2-City downloads (stored locally only)</td>
+                        <td><input type="text" id="settingsEditor-maxmindAccountId" placeholder="Optional (GeoLite2)" value="${window._escapeHtml(String(window.settings.maxmindAccountId || ''))}"></td>
+                    </tr>
+                    <tr>
+                        <td>maxmindLicenseKey</td>
+                        <td>MaxMind License Key for GeoLite2-City downloads (stored locally only)</td>
+                        <td><input type="password" id="settingsEditor-maxmindLicenseKey" autocomplete="off" placeholder="Optional (stored locally only)" value="${window._escapeHtml(String(window.settings.maxmindLicenseKey || ''))}"></td>
+                    </tr>
+                    <tr>
+                        <td>geoipDbPath</td>
+                        <td>Custom local .mmdb database path (fallback if MaxMind key unset)</td>
+                        <td><input type="text" id="settingsEditor-geoipDbPath" placeholder="Optional local .mmdb path" value="${window._escapeHtml(String(window.settings.geoipDbPath || ''))}"></td>
                     </tr>
                     <tr>
                         <td>clockHours</td>
@@ -821,7 +836,7 @@ window.writeFile = (path) => {
 };
 
 window.writeSettingsFile = () => {
-    window.settings = {
+    window.settings = Object.assign({}, window.settings, {
         shell: document.getElementById("settingsEditor-shell").value,
         shellArgs: document.getElementById("settingsEditor-shellArgs").value,
         cwd: document.getElementById("settingsEditor-cwd").value,
@@ -834,6 +849,9 @@ window.writeSettingsFile = () => {
         audioVolume: Number(document.getElementById("settingsEditor-audioVolume").value),
         disableFeedbackAudio: (document.getElementById("settingsEditor-disableFeedbackAudio").value === "true"),
         pingAddr: document.getElementById("settingsEditor-pingAddr").value,
+        maxmindAccountId: document.getElementById("settingsEditor-maxmindAccountId").value.trim(),
+        maxmindLicenseKey: document.getElementById("settingsEditor-maxmindLicenseKey").value.trim(),
+        geoipDbPath: document.getElementById("settingsEditor-geoipDbPath").value.trim(),
         clockHours: Number(document.getElementById("settingsEditor-clockHours").value),
         port: Number(document.getElementById("settingsEditor-port").value),
         monitor: Number(document.getElementById("settingsEditor-monitor").value),
@@ -848,7 +866,7 @@ window.writeSettingsFile = () => {
         fsListView: (document.getElementById("settingsEditor-fsListView").value === "true"),
         experimentalGlobeFeatures: (document.getElementById("settingsEditor-experimentalGlobeFeatures").value === "true"),
         experimentalFeatures: (document.getElementById("settingsEditor-experimentalFeatures").value === "true")
-    };
+    });
 
     Object.keys(window.settings).forEach(key => {
         if (window.settings[key] === "undefined") {
