@@ -33,7 +33,7 @@ const os = require("os");
 const url = require("url");
 const fs = require("fs");
 const which = require("which");
-const Terminal = require("./classes/terminal.class.js").Terminal;
+const Terminal = require("./main/terminalServer.js").Terminal;
 const {
     ALLOWED_LOG_LEVELS,
     isSafeExternalUrl,
