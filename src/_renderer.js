@@ -136,6 +136,14 @@ ipc.once("getKbOverride", (e, layout) => {
 });
 ipc.send("getKbOverride");
 
+window._isHotReload = () => {
+    try {
+        const nav = performance.getEntriesByType && performance.getEntriesByType("navigation")[0];
+        if (nav && typeof nav.type === "string") return nav.type === "reload";
+    } catch {}
+    return false;
+};
+
 // Load UI theme
 window._loadTheme = theme => {
 
@@ -551,7 +559,7 @@ async function initUI() {
     document.getElementById("filesystem").setAttribute("style", "opacity: 1;");
 
     // Resend terminal CWD to fsDisp if we're hot reloading
-    if (window.performance.navigation.type === 1) {
+    if (window._isHotReload()) {
         window.term[window.currentTerm].resendCWD();
     }
 

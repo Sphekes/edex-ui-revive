@@ -549,7 +549,7 @@ class FilesystemDisplay {
         // See #365
         // ...except if we're hot-reloading, in which case this can mess up the rendering
         // See #392
-        if (window.performance.navigation.type === 0) {
+        if (!(window._isHotReload && window._isHotReload())) {
             this.readFS(window.term[window.currentTerm].cwd || window.settings.cwd);
         }
 
