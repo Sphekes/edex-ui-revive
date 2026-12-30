@@ -11,6 +11,7 @@ const {
     MAX_PDF_FILE_BYTES,
     isSafeExternalUrl,
     isSafeAssetName,
+    isAuthorizedSender,
     sanitizeSettingsForRenderer,
     mergeSettingsPreservingSecrets,
     resolveThemePalette,
@@ -75,6 +76,7 @@ function registerMainIpc(ctx) {
         themesDir,
         keyboardsDir,
         fontsDir,
+        expectedUiUrl,
         isWayland,
         getWin,
         getSettings,
@@ -86,6 +88,16 @@ function registerMainIpc(ctx) {
         spawnExtraTty,
         callSi
     } = ctx;
+
+    const handleSecure = (channel, handler) => {
+        ipc.handle(channel, (e, ...args) => {
+            if (!isAuthorizedSender(e, expectedUiUrl)) {
+                signale.warn(`Blocked unauthorized IPC call on ${channel}`);
+                throw new Error("Unauthorized IPC sender");
+            }
+            return handler(e, ...args);
+        });
+    };
 
     const isArchLinux = detectArchLinux();
     let cachedBootLog = null;
@@ -190,7 +202,7 @@ function registerMainIpc(ctx) {
     };
 
     // --- app & shell ---
-    ipc.handle("app:getBootstrap", async () => {
+    handleSecure("app:getBootstrap", async () => {
         const rawSettings = readJsonSafe(settingsFile, getSettings() || {});
         const username = await getUsername();
         return {
@@ -223,27 +235,27 @@ function registerMainIpc(ctx) {
         };
     });
 
-    ipc.handle("app:focus", () => {
+    handleSecure("app:focus", () => {
         app.focus();
         return true;
     });
 
-    ipc.handle("app:relaunch", () => {
+    handleSecure("app:relaunch", () => {
         app.relaunch();
         app.quit();
         return true;
     });
 
-    ipc.handle("app:quit", () => {
+    handleSecure("app:quit", () => {
         app.quit();
         return true;
     });
 
-    ipc.handle("app:getDisplayCount", () => {
+    handleSecure("app:getDisplayCount", () => {
         return screen.getAllDisplays().length;
     });
 
-    ipc.handle("shell:openExternal", async (e, targetUrl) => {
+    handleSecure("shell:openExternal", async (e, targetUrl) => {
         if (!isSafeExternalUrl(targetUrl)) {
             signale.warn(`Blocked unsafe external URL: ${String(targetUrl).slice(0, 120)}`);
             return { ok: false, error: "Only http:// and https:// URLs are allowed." };
@@ -252,7 +264,7 @@ function registerMainIpc(ctx) {
         return { ok: true };
     });
 
-    ipc.handle("shell:openPath", async (e, targetPath) => {
+    handleSecure("shell:openPath", async (e, targetPath) => {
         if (typeof targetPath !== "string" || !targetPath.trim()) {
             return { ok: false, error: "Invalid path." };
         }
@@ -265,18 +277,18 @@ function registerMainIpc(ctx) {
     });
 
     // --- window ---
-    ipc.handle("window:minimize", e => {
+    handleSecure("window:minimize", e => {
         const bw = getTargetWindow(e.sender);
         if (bw) bw.minimize();
         return Boolean(bw);
     });
 
-    ipc.handle("window:isFullScreen", e => {
+    handleSecure("window:isFullScreen", e => {
         const bw = getTargetWindow(e.sender);
         return Boolean(bw && bw.isFullScreen());
     });
 
-    ipc.handle("window:toggleFullScreen", e => {
+    handleSecure("window:toggleFullScreen", e => {
         const bw = getTargetWindow(e.sender);
         if (!bw) return false;
         const next = !bw.isFullScreen();
@@ -284,7 +296,7 @@ function registerMainIpc(ctx) {
         return next;
     });
 
-    ipc.handle("window:toggleDevTools", e => {
+    handleSecure("window:toggleDevTools", e => {
         if (e.sender && !e.sender.isDestroyed()) {
             e.sender.toggleDevTools();
             return true;
@@ -293,24 +305,24 @@ function registerMainIpc(ctx) {
     });
 
     // --- clipboard ---
-    ipc.handle("clipboard:readText", async () => {
+    handleSecure("clipboard:readText", async () => {
         const text = await clipboard.readText();
         return typeof text === "string" ? text : "";
     });
 
-    ipc.handle("clipboard:writeText", async (e, text) => {
+    handleSecure("clipboard:writeText", async (e, text) => {
         if (typeof text !== "string") return false;
         await clipboard.writeText(text);
         return true;
     });
 
     // --- config ---
-    ipc.handle("config:getSettings", () => {
+    handleSecure("config:getSettings", () => {
         const raw = readJsonSafe(settingsFile, getSettings() || {});
         return sanitizeSettingsForRenderer(raw);
     });
 
-    ipc.handle("config:saveSettings", (e, patch) => {
+    handleSecure("config:saveSettings", (e, patch) => {
         if (!patch || typeof patch !== "object") {
             return { ok: false, error: "Invalid settings payload." };
         }
@@ -337,10 +349,10 @@ function registerMainIpc(ctx) {
         };
     });
 
-    ipc.handle("config:getShortcuts", () => readJsonSafe(shortcutsFile, []));
-    ipc.handle("config:getLastWindowState", () => readJsonSafe(lastWindowStateFile, { useFullscreen: true, width: 1280, height: 720 }));
+    handleSecure("config:getShortcuts", () => readJsonSafe(shortcutsFile, []));
+    handleSecure("config:getLastWindowState", () => readJsonSafe(lastWindowStateFile, { useFullscreen: true, width: 1280, height: 720 }));
 
-    ipc.handle("config:listThemes", () => {
+    handleSecure("config:listThemes", () => {
         try {
             return fs.readdirSync(themesDir)
                 .filter(f => f.endsWith(".json"))
@@ -351,7 +363,7 @@ function registerMainIpc(ctx) {
         }
     });
 
-    ipc.handle("config:listKeyboards", () => {
+    handleSecure("config:listKeyboards", () => {
         try {
             return fs.readdirSync(keyboardsDir)
                 .filter(f => f.endsWith(".json"))
@@ -371,7 +383,7 @@ function registerMainIpc(ctx) {
         return pathToFileURL(fullPath).href;
     };
 
-    ipc.handle("config:loadTheme", (e, themeName) => {
+    handleSecure("config:loadTheme", (e, themeName) => {
         if (!isSafeAssetName(themeName)) {
             throw new Error("Invalid theme name");
         }
@@ -389,7 +401,7 @@ function registerMainIpc(ctx) {
         return { theme, terminalPalette, fontUrls };
     });
 
-    ipc.handle("config:loadKeyboard", (e, kbName) => {
+    handleSecure("config:loadKeyboard", (e, kbName) => {
         if (!isSafeAssetName(kbName)) {
             throw new Error("Invalid keyboard layout name");
         }
@@ -400,8 +412,8 @@ function registerMainIpc(ctx) {
         return JSON.parse(fs.readFileSync(kbPath, "utf8"));
     });
 
-    ipc.handle("config:getThemeOverride", () => getThemeOverride());
-    ipc.handle("config:setThemeOverride", (e, themeName) => {
+    handleSecure("config:getThemeOverride", () => getThemeOverride());
+    handleSecure("config:setThemeOverride", (e, themeName) => {
         if (themeName !== null && !isSafeAssetName(themeName)) {
             throw new Error("Invalid theme override name");
         }
@@ -409,8 +421,8 @@ function registerMainIpc(ctx) {
         return true;
     });
 
-    ipc.handle("config:getKbOverride", () => getKbOverride());
-    ipc.handle("config:setKbOverride", (e, kbName) => {
+    handleSecure("config:getKbOverride", () => getKbOverride());
+    handleSecure("config:setKbOverride", (e, kbName) => {
         if (kbName !== null && !isSafeAssetName(kbName)) {
             throw new Error("Invalid keyboard override name");
         }
@@ -419,7 +431,7 @@ function registerMainIpc(ctx) {
     });
 
     // --- assets ---
-    ipc.handle("assets:getBootLog", () => {
+    handleSecure("assets:getBootLog", () => {
         if (!cachedBootLog) {
             const raw = fs.readFileSync(path.join(rootDir, "assets", "misc", "boot_log.txt"), "utf8");
             cachedBootLog = raw.split("\n");
@@ -427,7 +439,7 @@ function registerMainIpc(ctx) {
         return cachedBootLog;
     });
 
-    ipc.handle("assets:getGlobeGrid", () => {
+    handleSecure("assets:getGlobeGrid", () => {
         if (!cachedGlobeGrid) {
             cachedGlobeGrid = JSON.parse(
                 fs.readFileSync(path.join(rootDir, "assets", "misc", "grid.json"), "utf8")
@@ -436,7 +448,7 @@ function registerMainIpc(ctx) {
         return cachedGlobeGrid;
     });
 
-    ipc.handle("assets:getFileIcons", () => {
+    handleSecure("assets:getFileIcons", () => {
         if (!cachedFileIcons) {
             cachedFileIcons = JSON.parse(
                 fs.readFileSync(path.join(rootDir, "assets", "icons", "file-icons.json"), "utf8")
@@ -446,10 +458,10 @@ function registerMainIpc(ctx) {
     });
 
     // --- terminal ---
-    ipc.handle("terminal:spawn", () => spawnExtraTty());
+    handleSecure("terminal:spawn", () => spawnExtraTty());
 
     // --- system ---
-    ipc.handle("system:uptime", () => Math.floor(os.uptime()));
+    handleSecure("system:uptime", () => Math.floor(os.uptime()));
 
     // --- fs ---
     const resolvedSettingsDir = path.resolve(userDataDir);
@@ -457,7 +469,7 @@ function registerMainIpc(ctx) {
     const resolvedKeyboardsDir = path.resolve(keyboardsDir);
     const resolvedSettingsFile = path.resolve(settingsFile);
 
-    ipc.handle("fs:listDir", async (e, rawDir) => {
+    handleSecure("fs:listDir", async (e, rawDir) => {
         if (typeof rawDir !== "string" || !rawDir.trim()) {
             return { ok: false, error: "Missing directory path" };
         }
@@ -515,7 +527,7 @@ function registerMainIpc(ctx) {
         return { ok: true, dirpath: tcwd, entries };
     });
 
-    ipc.handle("fs:watchDir", (e, rawDir) => {
+    handleSecure("fs:watchDir", (e, rawDir) => {
         const sender = e.sender;
         if (!sender || sender.isDestroyed()) return { ok: false };
         const wcId = sender.id;
@@ -554,12 +566,12 @@ function registerMainIpc(ctx) {
         }
     });
 
-    ipc.handle("fs:unwatchDir", e => {
+    handleSecure("fs:unwatchDir", e => {
         if (e.sender) closeWatcherFor(e.sender.id);
         return true;
     });
 
-    ipc.handle("fs:readTextFile", async (e, filePath) => {
+    handleSecure("fs:readTextFile", async (e, filePath) => {
         if (typeof filePath !== "string" || !filePath.trim()) {
             return { ok: false, error: "Invalid file path" };
         }
@@ -585,7 +597,7 @@ function registerMainIpc(ctx) {
         }
     });
 
-    ipc.handle("fs:writeTextFile", async (e, filePath, content) => {
+    handleSecure("fs:writeTextFile", async (e, filePath, content) => {
         if (typeof filePath !== "string" || !filePath.trim() || typeof content !== "string") {
             return { ok: false, error: "Invalid write arguments" };
         }
@@ -601,7 +613,7 @@ function registerMainIpc(ctx) {
         }
     });
 
-    ipc.handle("fs:readBinaryFile", async (e, filePath) => {
+    handleSecure("fs:readBinaryFile", async (e, filePath) => {
         if (typeof filePath !== "string" || !filePath.trim()) {
             return { ok: false, error: "Invalid file path" };
         }
@@ -631,7 +643,7 @@ function registerMainIpc(ctx) {
         }
     });
 
-    ipc.handle("fs:getMimeInfo", (e, filePathOrName) => {
+    handleSecure("fs:getMimeInfo", (e, filePathOrName) => {
         if (typeof filePathOrName !== "string" || !filePathOrName) {
             return { mimeType: null, charset: null };
         }
@@ -640,23 +652,23 @@ function registerMainIpc(ctx) {
         return { mimeType, charset };
     });
 
-    ipc.handle("fs:resolvePath", (e, basePath, ...segments) => {
+    handleSecure("fs:resolvePath", (e, basePath, ...segments) => {
         const safeBase = typeof basePath === "string" ? basePath : "";
         const safeSegs = segments.filter(s => typeof s === "string");
         return path.resolve(safeBase, ...safeSegs);
     });
 
-    ipc.handle("fs:dirname", (e, targetPath) => {
+    handleSecure("fs:dirname", (e, targetPath) => {
         if (typeof targetPath !== "string" || !targetPath) return "";
         return path.dirname(targetPath);
     });
 
-    ipc.handle("fs:toFileUrl", (e, targetPath) => {
+    handleSecure("fs:toFileUrl", (e, targetPath) => {
         if (typeof targetPath !== "string" || !targetPath) return "";
         return pathToFileURL(path.resolve(targetPath)).href;
     });
 
-    ipc.handle("fs:getBlockDevices", async () => {
+    handleSecure("fs:getBlockDevices", async () => {
         try {
             const blocks = await callSi("blockDevices", []);
             if (!Array.isArray(blocks)) return [];
@@ -688,11 +700,11 @@ function registerMainIpc(ctx) {
         maxSockets: 10
     });
 
-    ipc.handle("net:geoipStatus", () => ({ provider: geoProvider }));
+    handleSecure("net:geoipStatus", () => ({ provider: geoProvider }));
 
-    ipc.handle("net:geoipLookup", (e, ip) => lookupGeoCoords(ip));
+    handleSecure("net:geoipLookup", (e, ip) => lookupGeoCoords(ip));
 
-    ipc.handle("net:geoipLookupBatch", (e, ips) => {
+    handleSecure("net:geoipLookupBatch", (e, ips) => {
         const out = {};
         if (!Array.isArray(ips)) return out;
         const limit = Math.min(ips.length, MAX_GEOIP_BATCH);
@@ -705,7 +717,7 @@ function registerMainIpc(ctx) {
         return out;
     });
 
-    ipc.handle("net:ping", (e, opts) => {
+    handleSecure("net:ping", (e, opts) => {
         const target = (opts && typeof opts.target === "string" && opts.target.trim()) ? opts.target.trim() : "1.1.1.1";
         const port = Number(opts && opts.port);
         const localAddress = (opts && typeof opts.localAddress === "string" && opts.localAddress.trim())
@@ -741,7 +753,7 @@ function registerMainIpc(ctx) {
         });
     });
 
-    ipc.handle("net:getPublicIp", (e, opts) => {
+    handleSecure("net:getPublicIp", (e, opts) => {
         const localAddress = (opts && typeof opts.localAddress === "string" && opts.localAddress.trim())
             ? opts.localAddress.trim()
             : undefined;
@@ -800,7 +812,7 @@ function registerMainIpc(ctx) {
         });
     });
 
-    ipc.handle("net:checkForUpdates", () => {
+    handleSecure("net:checkForUpdates", () => {
         const settings = getSettings() || {};
         if (settings.checkForUpdates !== true) {
             return Promise.resolve({ ok: true, skipped: true });

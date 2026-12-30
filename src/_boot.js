@@ -39,11 +39,14 @@ const Terminal = require("./main/terminalServer.js").Terminal;
 const {
     ALLOWED_LOG_LEVELS,
     isSafeExternalUrl,
+    isAuthorizedSender,
     parseShellArgs,
     atomicWriteFileSync,
     ensureStrictFileMode
 } = require("./main/security.js");
 const { registerMainIpc } = require("./main/ipc.js");
+
+const expectedUiUrl = url.pathToFileURL(path.join(__dirname, "ui.html")).href;
 
 function getSessionBaseDir() {
     let baseDir;
@@ -186,6 +189,10 @@ let multithread = null;
 let mainIpcHandle = null;
 
 ipc.on("log", (e, type, content) => {
+    if (!isAuthorizedSender(e, expectedUiUrl)) {
+        signale.warn("Blocked unauthorized IPC call on log");
+        return;
+    }
     const level = (typeof type === "string" && ALLOWED_LOG_LEVELS.has(type)) ? type : "info";
     if (typeof signale[level] === "function") {
         signale[level](content);
@@ -472,11 +479,7 @@ function createWindow(settings) {
         }
     });
 
-    win.loadURL(url.format({
-        pathname: path.join(__dirname, 'ui.html'),
-        protocol: 'file:',
-        slashes: true
-    }));
+    win.loadURL(expectedUiUrl);
 
     signale.complete("Frontend window created!");
     win.show();
@@ -492,6 +495,13 @@ function createWindow(settings) {
 }
 
 app.on('ready', async () => {
+    // Deny all sensitive Chromium permission requests by default
+    const defaultSession = electron.session.defaultSession;
+    defaultSession.setPermissionRequestHandler((webContents, permission, callback) => {
+        callback(false);
+    });
+    defaultSession.setPermissionCheckHandler(() => false);
+
     signale.pending(`Loading settings file...`);
     let settings = readJsonSafe(settingsFile, {});
     signale.pending(`Resolving shell path...`);
@@ -518,7 +528,8 @@ app.on('ready', async () => {
         params: parseShellArgs(settings.shellArgs),
         cwd: settings.cwd,
         env: cleanEnv,
-        sessionId: 0
+        sessionId: 0,
+        expectedUiUrl
     });
     signale.success(`Terminal back-end initialized!`);
     tty.onclosed = (code, signal) => {
@@ -541,6 +552,9 @@ app.on('ready', async () => {
     // Support for multithreaded systeminformation calls
     signale.pending("Starting multithreaded calls controller...");
     multithread = require("./_multithread.js");
+    if (multithread && typeof multithread.setAuthorizedUrl === "function") {
+        multithread.setAuthorizedUrl(expectedUiUrl);
+    }
 
     // Support for more terminals, used for creating tabs (currently limited to 4 extra terms)
     extraTtys = {
@@ -572,7 +586,8 @@ app.on('ready', async () => {
             params: parseShellArgs(activeSettings.shellArgs),
             cwd: tty.tty._cwd || settings.cwd,
             env: cleanEnv,
-            sessionId
+            sessionId,
+            expectedUiUrl
         });
         signale.success(`New terminal back-end initialized for session #${sessionId}`);
         term.onclosed = (code, signal) => {
@@ -617,6 +632,7 @@ app.on('ready', async () => {
         themesDir,
         keyboardsDir: kblayoutsDir,
         fontsDir,
+        expectedUiUrl,
         isWayland,
         getWin: () => win,
         getSettings: () => currentSettings || settings,
@@ -633,6 +649,8 @@ app.on('ready', async () => {
 });
 
 app.on('web-contents-created', (e, contents) => {
+    const isSameUiUrl = rawUrl => typeof rawUrl === "string" && rawUrl.split("#")[0].split("?")[0] === expectedUiUrl;
+
     // Prevent creating more than one window and only allow http/https external links
     contents.setWindowOpenHandler(({url: targetUrl}) => {
         if (isSafeExternalUrl(targetUrl)) {
@@ -643,9 +661,18 @@ app.on('web-contents-created', (e, contents) => {
         return {action: "deny"};
     });
 
-    // Prevent loading something else than the UI
-    contents.on('will-navigate', (e, navUrl) => {
-        if (navUrl !== contents.getURL()) e.preventDefault();
+    // Block webviews, redirects, subframe navigations, and leaving the local UI
+    contents.on("will-attach-webview", ev => {
+        ev.preventDefault();
+    });
+    contents.on("will-navigate", (ev, navUrl) => {
+        if (!isSameUiUrl(navUrl)) ev.preventDefault();
+    });
+    contents.on("will-redirect", (ev, navUrl) => {
+        if (!isSameUiUrl(navUrl)) ev.preventDefault();
+    });
+    contents.on("will-frame-navigate", ev => {
+        if (!ev.isMainFrame || !isSameUiUrl(ev.url)) ev.preventDefault();
     });
 });
 

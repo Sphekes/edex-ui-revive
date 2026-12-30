@@ -1,5 +1,5 @@
 const cluster = require("cluster");
-const { SI_ALLOWED_METHODS } = require("./main/security.js");
+const { SI_ALLOWED_METHODS, isAuthorizedSender } = require("./main/security.js");
 
 const DEFAULT_SI_TIMEOUT_MS = 15000;
 
@@ -134,7 +134,19 @@ if (cluster.isPrimary) {
         }
     });
 
-    ipc.handle("si:call", (e, type, ...args) => callSi(type, args));
+    let authorizedUiUrl = null;
+
+    function setAuthorizedUrl(uiUrl) {
+        authorizedUiUrl = typeof uiUrl === "string" ? uiUrl : null;
+    }
+
+    ipc.handle("si:call", (e, type, ...args) => {
+        if (!isAuthorizedSender(e, authorizedUiUrl)) {
+            signale.warn("Blocked unauthorized IPC call on si:call");
+            return Promise.reject(new Error("Unauthorized IPC sender"));
+        }
+        return callSi(type, args);
+    });
 
     function shutdownWorkers() {
         if (shuttingDown) return;
@@ -157,6 +169,7 @@ if (cluster.isPrimary) {
 
     module.exports = {
         callSi,
+        setAuthorizedUrl,
         shutdownWorkers
     };
 } else if (cluster.isWorker) {

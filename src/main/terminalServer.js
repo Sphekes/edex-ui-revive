@@ -1,6 +1,7 @@
 const os = require("os");
 const fs = require("fs");
 const { execFile } = require("child_process");
+const { isAuthorizedSender } = require("./security.js");
 
 class TerminalServer {
     constructor(opts) {
@@ -13,6 +14,7 @@ class TerminalServer {
 
         this.renderer = null;
         this.sessionId = (opts.sessionId !== undefined) ? opts.sessionId : 0;
+        this._expectedUiUrl = opts.expectedUiUrl || null;
         this._pendingOutput = "";
         this._dataChannel = "terminal:data:" + this.sessionId;
         this._metaChannel = "terminal:meta:" + this.sessionId;
@@ -175,6 +177,7 @@ class TerminalServer {
 
         this._onAttach = (e, sid) => {
             if (sid !== this.sessionId || this._closed) return;
+            if (this._expectedUiUrl && !isAuthorizedSender(e, this._expectedUiUrl)) return;
             this.renderer = e.sender;
             if (this._pendingOutput.length > 0) {
                 const buffered = this._pendingOutput;
@@ -198,6 +201,7 @@ class TerminalServer {
 
         this._onInput = (e, sid, data) => {
             if (sid !== this.sessionId || this._closed) return;
+            if (this._expectedUiUrl && !isAuthorizedSender(e, this._expectedUiUrl)) return;
             if (typeof data === "string") {
                 this.tty.write(data);
             }
@@ -205,6 +209,7 @@ class TerminalServer {
 
         this._onResize = (e, sid, cols, rows) => {
             if (sid !== this.sessionId || this._closed) return;
+            if (this._expectedUiUrl && !isAuthorizedSender(e, this._expectedUiUrl)) return;
             const c = Math.floor(Number(cols));
             const r = Math.floor(Number(rows));
             if (!Number.isFinite(c) || !Number.isFinite(r) || c < 1 || r < 1) return;
@@ -218,6 +223,7 @@ class TerminalServer {
 
         this._onDetach = (e, sid) => {
             if (sid !== this.sessionId || this._closed) return;
+            if (this._expectedUiUrl && !isAuthorizedSender(e, this._expectedUiUrl)) return;
             this.renderer = null;
             this.ondisconnected();
         };

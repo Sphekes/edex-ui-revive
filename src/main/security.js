@@ -149,6 +149,15 @@ function parseShellArgs(raw) {
     return args;
 }
 
+function isAuthorizedSender(event, expectedUiUrl) {
+    if (!expectedUiUrl || typeof expectedUiUrl !== "string") return false;
+    if (!event || !event.sender || event.sender.isDestroyed()) return false;
+    if (!event.senderFrame || event.senderFrame !== event.sender.mainFrame) return false;
+    const frameUrl = event.senderFrame.url;
+    if (typeof frameUrl !== "string") return false;
+    return frameUrl.split("#")[0].split("?")[0] === expectedUiUrl;
+}
+
 function sanitizeSettingsForRenderer(raw) {
     const src = (raw && typeof raw === "object") ? raw : {};
     const copy = Object.assign({}, src);
@@ -307,6 +316,7 @@ module.exports = {
     SI_ALLOWED_METHODS,
     isSafeExternalUrl,
     isSafeAssetName,
+    isAuthorizedSender,
     parseShellArgs,
     sanitizeSettingsForRenderer,
     mergeSettingsPreservingSecrets,
