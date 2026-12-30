@@ -44,6 +44,13 @@ function isSafeExternalKbCmd(val) {
     return false;
 }
 
+function isPasswordInputEl(el) {
+    if (!el || typeof el.tagName !== "string") return false;
+    if (el.tagName.toUpperCase() !== "INPUT") return false;
+    const rawType = el.type || (typeof el.getAttribute === "function" ? el.getAttribute("type") : "") || "";
+    return String(rawType).toLowerCase() === "password";
+}
+
 class Keyboard {
     constructor(opts) {
         if (!opts || (!opts.layout && !opts.layoutData && !opts.layoutBundle && !opts.layoutName) || !opts.container) throw "Missing options";
@@ -70,6 +77,60 @@ class Keyboard {
         this.container.dataset.isFnOn = false;
 
         this.container.dataset.passwordMode = false;
+        this._manualPasswordMode = false;
+        this._autoPasswordMode = false;
+
+        this._clearKeyVisuals = () => {
+            if (!this.container || typeof this.container.querySelectorAll !== "function") return;
+            this.container.querySelectorAll("div.keyboard_key.active, div.keyboard_key.blink").forEach(el => {
+                if (el.classList && typeof el.classList.remove === "function") {
+                    el.classList.remove("active", "blink");
+                } else if (typeof el.getAttribute === "function" && typeof el.setAttribute === "function") {
+                    const cls = (el.getAttribute("class") || "").replace(/\b(?:active|blink)\b/g, "").replace(/\s+/g, " ").trim();
+                    el.setAttribute("class", cls);
+                }
+            });
+        };
+
+        this._syncPasswordMode = focusCandidate => {
+            const activeEl = focusCandidate !== undefined ? focusCandidate : document.activeElement;
+            this._autoPasswordMode = isPasswordInputEl(activeEl);
+            const effective = (this._manualPasswordMode || this._autoPasswordMode) ? "true" : "false";
+            if (this.container.dataset.passwordMode !== effective) {
+                this.container.dataset.passwordMode = effective;
+            }
+            window.passwordMode = effective;
+            if (effective === "true") {
+                this._clearKeyVisuals();
+            }
+            return effective === "true";
+        };
+
+        if (typeof window._edexKbFocusCleanup === "function") {
+            try { window._edexKbFocusCleanup(); } catch {}
+        }
+        const onFocusIn = e => {
+            this._syncPasswordMode(e && e.target ? e.target : document.activeElement);
+        };
+        const onFocusOut = e => {
+            if (e && e.relatedTarget !== undefined && e.relatedTarget !== null) {
+                this._syncPasswordMode(e.relatedTarget);
+            } else {
+                this._syncPasswordMode(null);
+                setTimeout(() => {
+                    this._syncPasswordMode(document.activeElement);
+                }, 0);
+            }
+        };
+        if (typeof document.addEventListener === "function") {
+            document.addEventListener("focusin", onFocusIn, true);
+            document.addEventListener("focusout", onFocusOut, true);
+            window._edexKbFocusCleanup = () => {
+                document.removeEventListener("focusin", onFocusIn, true);
+                document.removeEventListener("focusout", onFocusOut, true);
+            };
+        }
+        this._syncPasswordMode(document.activeElement);
 
         // Build arrays for enabling keyboard shortcuts
         this._shortcuts = {
@@ -393,6 +454,9 @@ class Keyboard {
             if (e.code === "CapsLock" && this.container.dataset.isCapsLckOn !== "true") this.container.dataset.isCapsLckOn = true;
             if (e.code === "CapsLock" && this.container.dataset.isCapsLckOn === "true") this.container.dataset.isCapsLckOn = false;
 
+            const focusEl = (e && e.target && e.target.tagName) ? e.target : document.activeElement;
+            if (this._syncPasswordMode(focusEl)) return;
+
             let key = findKey(e);
             if (key === null) return;
             if (key.length) {
@@ -421,6 +485,9 @@ class Keyboard {
             if (e.code === "ControlLeft" || e.code === "ControlRight") this.container.dataset.isCtrlOn = false;
             if (e.code === "ShiftLeft" || e.code === "ShiftRight") this.container.dataset.isShiftOn = false;
             if (e.code === "AltLeft" || e.code === "AltRight") this.container.dataset.isAltOn = false;
+
+            const focusEl = (e && e.target && e.target.tagName) ? e.target : document.activeElement;
+            if (this._syncPasswordMode(focusEl)) return;
 
             let key = findKey(e);
             if (key === null) return;
@@ -659,11 +726,9 @@ class Keyboard {
         }
     }
     togglePasswordMode() {
-        let d = this.container.dataset.passwordMode;
-        (d === "true") ? d = "false" : d = "true";
-        this.container.dataset.passwordMode = d;
-        window.passwordMode = d;
-        return d;
+        this._manualPasswordMode = !this._manualPasswordMode;
+        this._syncPasswordMode(document.activeElement);
+        return this.container.dataset.passwordMode;
     }
     addCircum(char) {
         switch(char) {
