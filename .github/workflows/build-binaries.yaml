@@ -15,9 +15,9 @@ jobs:
   verify:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: 24
           cache: 'npm'
@@ -38,13 +38,13 @@ jobs:
   build-linux-x64:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Install rpmbuild for rpm target
         run: |
           sudo apt-get update
           sudo apt-get install -y rpm
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: 24
           cache: 'npm'
@@ -52,7 +52,7 @@ jobs:
             package-lock.json
             src/package-lock.json
       - name: Cache Electron binaries
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/.cache/electron
           key: ${{ runner.os }}-x64-electron-${{ hashFiles('package-lock.json') }}
@@ -60,7 +60,7 @@ jobs:
         run: npm ci
       - name: Build Linux x64 packages
         run: npm run build-linux
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: Linux-x64-Packages
           path: |
@@ -72,13 +72,13 @@ jobs:
   build-linux-arm64:
     runs-on: ubuntu-24.04-arm
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Install rpmbuild for rpm target
         run: |
           sudo apt-get update
           sudo apt-get install -y rpm
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: 24
           cache: 'npm'
@@ -86,7 +86,7 @@ jobs:
             package-lock.json
             src/package-lock.json
       - name: Cache Electron binaries
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/.cache/electron
           key: ${{ runner.os }}-arm64-electron-${{ hashFiles('package-lock.json') }}
@@ -94,7 +94,7 @@ jobs:
         run: npm ci
       - name: Build Linux arm64 packages
         run: npm run build-linux-arm64
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: Linux-arm64-Packages
           path: |
@@ -106,9 +106,9 @@ jobs:
   build-windows-x64:
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: 24
           cache: 'npm'
@@ -116,7 +116,7 @@ jobs:
             package-lock.json
             src/package-lock.json
       - name: Cache Electron binaries
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/AppData/Local/electron/Cache
           key: ${{ runner.os }}-x64-electron-${{ hashFiles('package-lock.json') }}
@@ -124,7 +124,7 @@ jobs:
         run: npm ci
       - name: Build Windows x64 packages
         run: npm run build-windows
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: Windows-x64-Packages
           path: dist/*.exe
@@ -137,9 +137,9 @@ jobs:
       matrix:
         arch: [ arm64, x64 ]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v7
         with:
           node-version: 24
           cache: 'npm'
@@ -147,7 +147,7 @@ jobs:
             package-lock.json
             src/package-lock.json
       - name: Cache Electron binaries
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/Library/Caches/electron
           key: ${{ runner.os }}-${{ matrix.arch }}-electron-${{ hashFiles('package-lock.json') }}
@@ -156,11 +156,11 @@ jobs:
       - name: Run prebuild script
         run: npm run prebuild-darwin
       - name: Build macOS dmg (${{ matrix.arch }})
-        run: ./node_modules/.bin/electron-builder build --mac dmg --${{ matrix.arch }} --publish never
+        run: npx --no-install electron-builder build --mac dmg --${{ matrix.arch }} --publish never
       - name: Clean prebuild directory
         if: always()
         run: npm run postbuild-darwin
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: macOS-${{ matrix.arch }}-DMG
           path: dist/*.dmg
