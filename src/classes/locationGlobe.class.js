@@ -2,13 +2,10 @@ class LocationGlobe {
     constructor(parentId) {
         if (!parentId) throw "Missing parameters";
 
-        const path = require("path");
+        this.ENCOM = (window.__edexLibs && window.__edexLibs.ENCOM) || window.ENCOM;
+        this._geodataPromise = window.edex.assets.getGlobeGrid();
 
-        this._geodata = require(path.join(__dirname, "assets/misc/grid.json"));
-        require(path.join(__dirname, "assets/vendor/encom-globe.js"));
-        this.ENCOM = window.ENCOM;
-
-        // Create DOM and include lib
+        // Create DOM
         this.parent = document.getElementById(parentId);
         this.parent.innerHTML += `<div id="mod_globe">
             <div id="mod_globe_innercontainer">
@@ -26,108 +23,113 @@ class LocationGlobe {
         this._frameTimer = null;
         this._globeReady = false;
         this._updatersReady = false;
-
+        this._updatingConns = false;
 
         setTimeout(() => {
-            let container = document.getElementById("mod_globe_innercontainer");
-            let placeholder = document.getElementById("mod_globe_canvas_placeholder");
+            this._geodataPromise.then(geodata => {
+                this._geodata = geodata;
+                const container = document.getElementById("mod_globe_innercontainer");
+                const placeholder = document.getElementById("mod_globe_canvas_placeholder");
+                if (!container || !placeholder || !this.ENCOM) return;
 
-            // Create Globe
-            this.globe = new this.ENCOM.Globe(placeholder.offsetWidth, placeholder.offsetHeight, {
-                font: window.theme.cssvars.font_main,
-                data: [],
-                tiles: this._geodata.tiles,
-                baseColor: window.theme.globe.base || `rgb(${window.theme.r},${window.theme.g},${window.theme.b})`,
-                markerColor: window.theme.globe.marker || `rgb(${window.theme.r},${window.theme.g},${window.theme.b})`,
-                pinColor: window.theme.globe.pin || `rgb(${window.theme.r},${window.theme.g},${window.theme.b})`,
-                satelliteColor: window.theme.globe.satellite || `rgb(${window.theme.r},${window.theme.g},${window.theme.b})`,
-                scale: 1.1,
-                viewAngle: 0.630,
-                dayLength: 1000 * 45,
-                introLinesDuration: 2000,
-                introLinesColor: window.theme.globe.marker || `rgb(${window.theme.r},${window.theme.g},${window.theme.b})`,
-                maxPins: 300,
-                maxMarkers: 100
-            });
+                // Create Globe
+                this.globe = new this.ENCOM.Globe(placeholder.offsetWidth, placeholder.offsetHeight, {
+                    font: window.theme.cssvars.font_main,
+                    data: [],
+                    tiles: this._geodata.tiles,
+                    baseColor: window.theme.globe.base || `rgb(${window.theme.r},${window.theme.g},${window.theme.b})`,
+                    markerColor: window.theme.globe.marker || `rgb(${window.theme.r},${window.theme.g},${window.theme.b})`,
+                    pinColor: window.theme.globe.pin || `rgb(${window.theme.r},${window.theme.g},${window.theme.b})`,
+                    satelliteColor: window.theme.globe.satellite || `rgb(${window.theme.r},${window.theme.g},${window.theme.b})`,
+                    scale: 1.1,
+                    viewAngle: 0.630,
+                    dayLength: 1000 * 45,
+                    introLinesDuration: 2000,
+                    introLinesColor: window.theme.globe.marker || `rgb(${window.theme.r},${window.theme.g},${window.theme.b})`,
+                    maxPins: 300,
+                    maxMarkers: 100
+                });
 
-            // Place Globe
-            placeholder.remove();
-            container.append(this.globe.domElement);
+                // Place Globe
+                placeholder.remove();
+                container.append(this.globe.domElement);
 
-            // Init animations
-            this._animate = () => {
-                if (this._paused || !window.mods || !window.mods.globe || !window.mods.globe.globe) {
-                    return;
-                }
-                window.mods.globe.globe.tick();
-                this._frameTimer = setTimeout(() => {
-                    this._frameTimer = null;
-                    if (this._paused) return;
-                    try {
-                        this._rafId = requestAnimationFrame(() => {
-                            this._rafId = null;
-                            if (this._paused) return;
-                            this._animate();
-                        });
-                    } catch(e) {
-                        // We probably got caught in a theme change. Print it out but everything should keep running fine.
-                        console.warn(e);
+                // Init animations
+                this._animate = () => {
+                    if (this._paused || !window.mods || !window.mods.globe || !window.mods.globe.globe) {
+                        return;
                     }
-                }, 1000 / 30);
-            };
-            this.globe.init(window.theme.colors.light_black, () => {
-                this._globeReady = true;
-                if (!this._paused) this._animate();
-                window.audioManager.scan.play();
-            });
+                    window.mods.globe.globe.tick();
+                    this._frameTimer = setTimeout(() => {
+                        this._frameTimer = null;
+                        if (this._paused) return;
+                        try {
+                            this._rafId = requestAnimationFrame(() => {
+                                this._rafId = null;
+                                if (this._paused) return;
+                                this._animate();
+                            });
+                        } catch (e) {
+                            console.warn(e);
+                        }
+                    }, 1000 / 30);
+                };
+                this.globe.init(window.theme.colors.light_black, () => {
+                    this._globeReady = true;
+                    if (!this._paused) this._animate();
+                    window.audioManager.scan.play();
+                });
 
-            // resize handler
-            this.resizeHandler = () => {
-                let canvas = document.querySelector("div#mod_globe canvas");
-                window.mods.globe.globe.camera.aspect = canvas.offsetWidth / canvas.offsetHeight;
-                window.mods.globe.globe.camera.updateProjectionMatrix();
-                window.mods.globe.globe.renderer.setSize(canvas.offsetWidth, canvas.offsetHeight);
-            };
-            window.addEventListener("resize", this.resizeHandler);
+                // Resize handler
+                this.resizeHandler = () => {
+                    const canvas = document.querySelector("div#mod_globe canvas");
+                    if (!canvas || !window.mods || !window.mods.globe || !window.mods.globe.globe) return;
+                    window.mods.globe.globe.camera.aspect = canvas.offsetWidth / canvas.offsetHeight;
+                    window.mods.globe.globe.camera.updateProjectionMatrix();
+                    window.mods.globe.globe.renderer.setSize(canvas.offsetWidth, canvas.offsetHeight);
+                };
+                window.addEventListener("resize", this.resizeHandler);
 
-            // Connections
-            this.conns = [];
-            this.addConn = ip => {
-                let data = null;
-                try {
-                    data = window.mods.netstat.geoLookup.get(ip);
-                } catch {
-                    // do nothing
-                }
-                let geo = (data && data.location) ? data.location : null;
-                if (geo && geo.latitude && geo.longitude) {
+                // Connections
+                this.conns = [];
+                this.addConnWithGeo = (ip, geo) => {
+                    if (!this.globe || !geo || typeof geo.latitude !== "number" || typeof geo.longitude !== "number") return;
+                    if (this.conns.some(c => c.ip === ip)) return;
                     const lat = Number(geo.latitude);
                     const lon = Number(geo.longitude);
-                    window.mods.globe.conns.push({
+                    this.conns.push({
                         ip,
-                        pin: window.mods.globe.globe.addPin(lat, lon, "", 1.2),
+                        pin: this.globe.addPin(lat, lon, "", 1.2)
                     });
-                }
-            };
-            this.removeConn = ip => {
-                let index = this.conns.findIndex(x => x.ip === ip);
-                this.conns[index].pin.remove();
-                this.conns.splice(index, 1);
-            };
+                };
+                this.addConn = ip => {
+                    window.edex.net.geoipLookup(ip).then(geo => {
+                        this.addConnWithGeo(ip, geo);
+                    }).catch(() => {});
+                };
+                this.removeConn = ip => {
+                    const index = this.conns.findIndex(x => x.ip === ip);
+                    if (index === -1) return;
+                    if (this.conns[index].pin) this.conns[index].pin.remove();
+                    this.conns.splice(index, 1);
+                };
 
-            // Add random satellites
-            let constellation = [];
-            for(var i = 0; i< 2; i++){
-                for(var j = 0; j< 3; j++){
-                    constellation.push({
-                        lat: 50 * i - 30 + 15 * Math.random(),
-                        lon: 120 * j - 120 + 30 * i,
-                        altitude: Math.random() * (1.7 - 1.3) + 1.3
-                    });
+                // Add random satellites
+                const constellation = [];
+                for (let i = 0; i < 2; i++) {
+                    for (let j = 0; j < 3; j++) {
+                        constellation.push({
+                            lat: 50 * i - 30 + 15 * Math.random(),
+                            lon: 120 * j - 120 + 30 * i,
+                            altitude: Math.random() * (1.7 - 1.3) + 1.3
+                        });
+                    }
                 }
-            }
 
-            this.globe.addConstellation(constellation);
+                this.globe.addConstellation(constellation);
+            }).catch(err => {
+                console.warn("LocationGlobe initialization failed:", err);
+            });
         }, 2000);
 
         // Init updaters when intro animation is done
@@ -174,32 +176,33 @@ class LocationGlobe {
     addRandomConnectedMarkers() {
         const randomLat = this.getRandomInRange(40, 90, 3);
         const randomLong = this.getRandomInRange(-180, 0, 3);
-        this.globe.addMarker(randomLat, randomLong, '');
-        this.globe.addMarker(randomLat - 20, randomLong + 150, '', true);
+        this.globe.addMarker(randomLat, randomLong, "");
+        this.globe.addMarker(randomLat - 20, randomLong + 150, "", true);
     }
     addTemporaryConnectedMarker(ip) {
-        if (!this.globe || !window.mods.netstat.geoLookup) return;
-        let data = window.mods.netstat.geoLookup.get(ip);
-        let geo = (data && data.location) ? data.location : null;
-        if (geo && geo.latitude && geo.longitude) {
+        if (!this.globe) return;
+        window.edex.net.geoipLookup(ip).then(geo => {
+            if (!this.globe || !geo || typeof geo.latitude !== "number" || typeof geo.longitude !== "number") return;
             const lat = Number(geo.latitude);
             const lon = Number(geo.longitude);
 
-            window.mods.globe.conns.push({
+            this.conns.push({
                 ip,
-                pin: window.mods.globe.globe.addPin(lat, lon, "", 1.2)
+                pin: this.globe.addPin(lat, lon, "", 1.2)
             });
-            let mark = window.mods.globe.globe.addMarker(lat, lon, '', true);
+            const mark = this.globe.addMarker(lat, lon, "", true);
             setTimeout(() => {
                 mark.remove();
             }, 3000);
-        }
+        }).catch(() => {});
     }
     removeMarkers() {
+        if (!this.globe) return;
         this.globe.markers.forEach(marker => { marker.remove(); });
         this.globe.markers = [];
     }
     removePins() {
+        if (!this.globe) return;
         this.globe.pins.forEach(pin => {
             pin.remove();
         });
@@ -225,26 +228,24 @@ class LocationGlobe {
                 document.querySelector("div#mod_globe").setAttribute("class", "");
             }).catch(() => {
                 document.querySelector("i.mod_globe_headerInfo").innerText = "UNKNOWN";
-            })
+            });
         }
     }
     async updateConOnlineConnection() {
         if (!this.globe || !window.mods.netstat.ipinfo || !window.mods.netstat.ipinfo.geo) {
             throw new Error("GeoIP location unavailable");
         }
-        let newgeo = Object.assign({}, window.mods.netstat.ipinfo.geo);
+        const newgeo = Object.assign({}, window.mods.netstat.ipinfo.geo);
         if (typeof newgeo.latitude !== "number" || typeof newgeo.longitude !== "number") {
             throw new Error("GeoIP coordinates unavailable");
         }
-        newgeo.latitude = Math.round(newgeo.latitude*10000)/10000;
-        newgeo.longitude = Math.round(newgeo.longitude*10000)/10000;
+        newgeo.latitude = Math.round(newgeo.latitude * 10000) / 10000;
+        newgeo.longitude = Math.round(newgeo.longitude * 10000) / 10000;
 
         if (newgeo.latitude !== this.lastgeo.latitude || newgeo.longitude !== this.lastgeo.longitude) {
-
             document.querySelector("i.mod_globe_headerInfo").innerText = `${newgeo.latitude}, ${newgeo.longitude}`;
             this.removePins();
             this.removeMarkers();
-            //this.addRandomConnectedPoints();
             this.conns = [];
 
             this._locPin = this.globe.addPin(newgeo.latitude, newgeo.longitude, "", 1.2);
@@ -255,32 +256,47 @@ class LocationGlobe {
         document.querySelector("div#mod_globe").setAttribute("class", "");
     }
     updateConns() {
-        if (!window.mods.globe.globe || window.mods.netstat.offline) return false;
-        window.si.networkConnections().then(conns => {
-            let newconns = [];
+        if (!this.globe || window.mods.netstat.offline || this._updatingConns) return false;
+        this._updatingConns = true;
+        window.si.networkConnections().then(async conns => {
+            if (!Array.isArray(conns) || !this.globe) return;
+            const seen = new Set();
+            const newconns = [];
             conns.forEach(conn => {
-                let ip = conn.peeraddress;
-                let state = conn.state;
-                if (state === "ESTABLISHED" && ip !== "0.0.0.0" && ip !== "127.0.0.1" && ip !== "::") {
+                const ip = conn.peeraddress;
+                const state = conn.state;
+                if (state === "ESTABLISHED" && ip && ip !== "0.0.0.0" && ip !== "127.0.0.1" && ip !== "::" && !seen.has(ip)) {
+                    seen.add(ip);
                     newconns.push(ip);
                 }
             });
 
-            this.conns.forEach(conn => {
-                if (newconns.indexOf(conn.ip) !== -1) {
-                    newconns.splice(newconns.indexOf(conn.ip), 1);
+            const existingSnapshot = this.conns.slice();
+            existingSnapshot.forEach(conn => {
+                const idx = newconns.indexOf(conn.ip);
+                if (idx !== -1) {
+                    newconns.splice(idx, 1);
                 } else {
                     this.removeConn(conn.ip);
                 }
             });
 
-            newconns.forEach(ip => {
-                this.addConn(ip);
-            });
+            if (newconns.length > 0) {
+                const batch = await window.edex.net.geoipLookupBatch(newconns);
+                if (batch && typeof batch === "object") {
+                    newconns.forEach(ip => {
+                        if (batch[ip]) this.addConnWithGeo(ip, batch[ip]);
+                    });
+                }
+            }
+        }).catch(() => {}).finally(() => {
+            this._updatingConns = false;
         });
     }
 }
 
-module.exports = {
-    LocationGlobe
-};
+if (typeof module !== "undefined" && module.exports) {
+    module.exports = {
+        LocationGlobe
+    };
+}

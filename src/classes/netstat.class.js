@@ -25,7 +25,6 @@ class Netstat {
         </div>`;
 
         this.offline = false;
-        this.lastconn = null;
         this._ipFetchInFlight = false;
         this.iface = null;
         this.internalIPv4 = null;
@@ -35,10 +34,23 @@ class Netstat {
         };
         this.failedAttempts = {};
         this.runsBeforeGeoIPUpdate = 0;
+        this.geoProvider = "loading";
 
-        this._httpsAgent = new require("https").Agent({
-            keepAlive: false,
-            maxSockets: 10
+        const syncGeoStatus = status => {
+            if (!status || typeof status.provider !== "string") return;
+            this.geoProvider = status.provider;
+            if (this.ipinfo && this.ipinfo.ip) {
+                window.edex.net.geoipLookup(this.ipinfo.ip).then(geo => {
+                    if (geo && this.ipinfo) {
+                        this.ipinfo.geo = geo;
+                    }
+                }).catch(() => {});
+            }
+        };
+
+        this._unsubGeoStatus = window.edex.net.onGeoipStatus(syncGeoStatus);
+        window.edex.net.geoipStatus().then(syncGeoStatus).catch(() => {
+            this.geoProvider = "none";
         });
 
         // Init updaters
@@ -49,40 +61,6 @@ class Netstat {
             if (window.isBackgroundPaused && window.isBackgroundPaused()) return;
             this.updateInfo();
         }, 2000);
-
-        // Init four-tier GeoIP backend (decoupled from public IP lookup)
-        this.geoLookup = {
-            get: () => null
-        };
-        this.geoProvider = "loading";
-
-        const path = require("path");
-        const electron = require("electron");
-        const { GeoIPManager } = require(path.join(__dirname, "classes", "geoip.class.js"));
-        const logFn = (level, msg) => electron.ipcRenderer.send("log", level, msg);
-        const applyGeoResult = res => {
-            if (!res || !res.lookup) return;
-            this.geoLookup = res.lookup;
-            this.geoProvider = res.provider || "none";
-            if (this.geoProvider === "none") {
-                logFn("note", "NetStat: GeoIP running in fallback mode (no database)");
-            } else {
-                logFn("info", `NetStat: GeoIP ready (provider: ${this.geoProvider})`);
-            }
-            if (this.ipinfo && this.ipinfo.ip) {
-                const loc = this.geoLookup.get(this.ipinfo.ip);
-                this.ipinfo.geo = (loc && loc.location) ? loc.location : null;
-            }
-        };
-
-        this.geoipManager = new GeoIPManager({
-            cacheDir: path.join(require("@electron/remote").app.getPath("userData"), "geoIPcache"),
-            settings: window.settings || {},
-            logger: logFn
-        });
-        this.geoipManager.init(applyGeoResult).then(applyGeoResult).catch(() => {
-            applyGeoResult({ lookup: { get: () => null }, provider: "none", dbPath: null });
-        });
     }
     setPaused(paused) {
         if (!paused) {
@@ -93,13 +71,18 @@ class Netstat {
         window.si.networkInterfaces().then(async data => {
             let offline = false;
 
+            const stateEl = document.querySelector("#mod_netstat_innercontainer > div:first-child > h2");
+            const ipEl = document.querySelector("#mod_netstat_innercontainer > div:nth-child(2) > h2");
+            const pingEl = document.querySelector("#mod_netstat_innercontainer > div:nth-child(3) > h2");
+            const inameEl = document.getElementById("mod_netstat_iname");
+
             if (!Array.isArray(data) || data.length === 0) {
                 this.iface = null;
                 this.offline = true;
-                document.getElementById("mod_netstat_iname").innerText = "Interface: (offline)";
-                document.querySelector("#mod_netstat_innercontainer > div:first-child > h2").innerHTML = "OFFLINE";
-                document.querySelector("#mod_netstat_innercontainer > div:nth-child(2) > h2").innerHTML = "--.--.--.--";
-                document.querySelector("#mod_netstat_innercontainer > div:nth-child(3) > h2").innerHTML = "--ms";
+                if (inameEl) inameEl.textContent = "Interface: (offline)";
+                if (stateEl) stateEl.textContent = "OFFLINE";
+                if (ipEl) ipEl.textContent = "--.--.--.--";
+                if (pingEl) pingEl.textContent = "--ms";
                 return;
             }
 
@@ -125,14 +108,12 @@ class Netstat {
                     if (data[netID]) {
                         net = data[netID];
                     } else {
-                        // No external connection!
                         this.iface = null;
-                        document.getElementById("mod_netstat_iname").innerText = "Interface: (offline)";
-
                         this.offline = true;
-                        document.querySelector("#mod_netstat_innercontainer > div:first-child > h2").innerHTML = "OFFLINE";
-                        document.querySelector("#mod_netstat_innercontainer > div:nth-child(2) > h2").innerHTML = "--.--.--.--";
-                        document.querySelector("#mod_netstat_innercontainer > div:nth-child(3) > h2").innerHTML = "--ms";
+                        if (inameEl) inameEl.textContent = "Interface: (offline)";
+                        if (stateEl) stateEl.textContent = "OFFLINE";
+                        if (ipEl) ipEl.textContent = "--.--.--.--";
+                        if (pingEl) pingEl.textContent = "--ms";
                         return;
                     }
                 }
@@ -142,69 +123,33 @@ class Netstat {
 
             this.iface = net.iface;
             this.internalIPv4 = net.ip4;
-            document.getElementById("mod_netstat_iname").innerText = "Interface: "+net.iface;
+            if (inameEl) inameEl.textContent = "Interface: " + net.iface;
 
             if (net.ip4 === "127.0.0.1") {
                 offline = true;
             } else {
                 if (this.runsBeforeGeoIPUpdate === 0 && !this._ipFetchInFlight) {
                     this._ipFetchInFlight = true;
-                    const ipReqOpts = {
-                        host: "myexternalip.com",
-                        port: 443,
-                        path: "/json",
-                        agent: this._httpsAgent
-                    };
-                    if (useBoundLocal) ipReqOpts.localAddress = net.ip4;
-                    const finishIpReq = () => {
-                        this._ipFetchInFlight = false;
-                    };
-                    const ipReq = require("https").get(ipReqOpts, res => {
-                        let rawData = "";
-                        res.on("data", chunk => {
-                            rawData += chunk;
-                        });
-                        res.on("error", () => {
-                            finishIpReq();
-                        });
-                        res.on("end", () => {
-                            try {
-                                let data = JSON.parse(rawData);
-                                if (typeof data.ip !== "string" || !data.ip) {
-                                    throw new Error("Missing IP field");
-                                }
-                                const loc = this.geoLookup.get(data.ip);
-                                this.ipinfo = {
-                                    ip: data.ip,
-                                    geo: (loc && loc.location) ? loc.location : null
-                                };
-
-                                let ip = this.ipinfo.ip;
-                                document.querySelector("#mod_netstat_innercontainer > div:nth-child(2) > h2").innerHTML = window._escapeHtml(ip);
-
-                                this.runsBeforeGeoIPUpdate = 10;
-                            } catch(e) {
-                                this.failedAttempts[e] = (this.failedAttempts[e] || 0) + 1;
-                                if (this.failedAttempts[e] <= 2) {
-                                    console.warn(e);
-                                    console.info(rawData.toString());
-                                    let electron = require("electron");
-                                    electron.ipcRenderer.send("log", "note", "NetStat: Error parsing data from myexternalip.com");
-                                    electron.ipcRenderer.send("log", "debug", `Error: ${e}`);
-                                }
-                            } finally {
-                                finishIpReq();
+                    const reqOpts = useBoundLocal ? { localAddress: net.ip4 } : {};
+                    window.edex.net.getPublicIp(reqOpts).then(res => {
+                        if (res && res.ok && res.ip) {
+                            this.ipinfo = {
+                                ip: res.ip,
+                                geo: res.geo || null
+                            };
+                            if (ipEl) ipEl.textContent = res.ip;
+                            this.runsBeforeGeoIPUpdate = 10;
+                        } else if (res && res.error) {
+                            const key = String(res.error);
+                            this.failedAttempts[key] = (this.failedAttempts[key] || 0) + 1;
+                            if (this.failedAttempts[key] <= 2) {
+                                window.edex.app.log("note", "NetStat: Error fetching public IP from myexternalip.com");
+                                window.edex.app.log("debug", `Error: ${key}`);
                             }
-                        });
+                        }
+                    }).catch(() => {}).finally(() => {
+                        this._ipFetchInFlight = false;
                     });
-                    ipReq.setTimeout(10000, () => {
-                        ipReq.destroy();
-                        finishIpReq();
-                    });
-                    ipReq.on("error", () => {
-                        finishIpReq();
-                    });
-                    this.lastconn = ipReq;
                 } else if (this.runsBeforeGeoIPUpdate !== 0) {
                     this.runsBeforeGeoIPUpdate = this.runsBeforeGeoIPUpdate - 1;
                 }
@@ -218,45 +163,31 @@ class Netstat {
 
                 this.offline = offline;
                 if (offline) {
-                    document.querySelector("#mod_netstat_innercontainer > div:first-child > h2").innerHTML = "OFFLINE";
-                    document.querySelector("#mod_netstat_innercontainer > div:nth-child(2) > h2").innerHTML = "--.--.--.--";
-                    document.querySelector("#mod_netstat_innercontainer > div:nth-child(3) > h2").innerHTML = "--ms";
+                    if (stateEl) stateEl.textContent = "OFFLINE";
+                    if (ipEl) ipEl.textContent = "--.--.--.--";
+                    if (pingEl) pingEl.textContent = "--ms";
                 } else {
-                    document.querySelector("#mod_netstat_innercontainer > div:first-child > h2").innerHTML = "ONLINE";
-                    document.querySelector("#mod_netstat_innercontainer > div:nth-child(3) > h2").innerHTML = Math.round(p)+"ms";
+                    if (stateEl) stateEl.textContent = "ONLINE";
+                    if (pingEl) pingEl.textContent = Math.round(p) + "ms";
                 }
             }
-        });
+        }).catch(() => {});
     }
-    ping(target, port, local) {
-        return new Promise((resolve, reject) => {
-            let s = new require("net").Socket();
-            let start = process.hrtime();
-            const connOpts = {
-                port,
-                host: target,
-                family: 4
-            };
-            if (local) connOpts.localAddress = local;
-
-            s.connect(connOpts, () => {
-                let time_arr = process.hrtime(start);
-                let time = (time_arr[0] * 1e9 + time_arr[1]) / 1e6;
-                resolve(time);
-                s.destroy();
-            });
-            s.on('error', e => {
-                s.destroy();
-                reject(e);
-            });
-            s.setTimeout(1900, function() {
-                s.destroy();
-                reject(new Error("Socket timeout"));
-            });
+    async ping(target, port, local) {
+        const res = await window.edex.net.ping({
+            target,
+            port,
+            localAddress: local
         });
+        if (!res || !res.ok || typeof res.ms !== "number") {
+            throw new Error((res && res.error) || "Ping failed");
+        }
+        return res.ms;
     }
 }
 
-module.exports = {
-    Netstat
-};
+if (typeof module !== "undefined" && module.exports) {
+    module.exports = {
+        Netstat
+    };
+}
