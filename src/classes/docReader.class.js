@@ -2,17 +2,12 @@ let _pdfjsLibPromise = null;
 
 async function loadPdfjs() {
     if (!_pdfjsLibPromise) {
-        const fsPath = require("path");
-        const { pathToFileURL } = require("url");
-        const pdfModuleUrl = pathToFileURL(
-            fsPath.join(__dirname, "node_modules", "pdfjs-dist", "build", "pdf.min.mjs")
-        ).href;
-        const workerModuleUrl = pathToFileURL(
-            fsPath.join(__dirname, "node_modules", "pdfjs-dist", "build", "pdf.worker.min.mjs")
-        ).href;
-
-        _pdfjsLibPromise = import(pdfModuleUrl).then(mod => {
-            mod.GlobalWorkerOptions.workerSrc = workerModuleUrl;
+        _pdfjsLibPromise = Promise.resolve().then(async () => {
+            const urls = (window.edexBootstrap && window.edexBootstrap.urls)
+                ? window.edexBootstrap.urls
+                : (await window.edex.app.getBootstrap()).urls;
+            const mod = await import(urls.pdfjsUrl);
+            mod.GlobalWorkerOptions.workerSrc = urls.pdfWorkerUrl;
             return mod;
         });
     }
@@ -21,8 +16,6 @@ async function loadPdfjs() {
 
 class DocReader {
     constructor(opts) {
-        const fs = require("fs");
-        const electron = require("electron");
         const modalElementId = "modal_" + opts.modalId;
         const filePath = opts.path;
         const modalEl = document.getElementById(modalElementId);
@@ -64,19 +57,17 @@ class DocReader {
             if (activeRenderTask) {
                 try {
                     activeRenderTask.cancel();
-                } catch (e) {
-                    // Ignore already-completed tasks
-                }
+                } catch {}
                 activeRenderTask = null;
             }
         };
 
-        this.renderPage = (num) => {
+        this.renderPage = num => {
             if (destroyed || !pdfDoc || !document.getElementById(modalElementId)) return;
             cancelActiveRender();
             updateControls();
 
-            pdfDoc.getPage(num).then((page) => {
+            pdfDoc.getPage(num).then(page => {
                 if (destroyed || !document.getElementById(modalElementId)) return null;
                 const effectiveScale = baseScale * (zoom / 100);
                 const outputScale = window.devicePixelRatio || 1;
@@ -96,9 +87,9 @@ class DocReader {
                 return renderTask.promise.then(() => {
                     if (activeRenderTask === renderTask) activeRenderTask = null;
                 });
-            }).catch((err) => {
+            }).catch(err => {
                 if (err && err.name === "RenderingCancelledException") return;
-                electron.ipcRenderer.send("log", "error", `DocReader: Failed to render page ${num}: ${err.message || err}`);
+                window.edex.app.log("error", `DocReader: Failed to render page ${num}: ${err.message || err}`);
             });
         };
 
@@ -126,7 +117,7 @@ class DocReader {
             this.renderPage(pageNum);
         };
 
-        this._onKeyDown = (e) => {
+        this._onKeyDown = e => {
             if (destroyed || !modalEl.classList.contains("focus")) return;
             if (e.key === "ArrowLeft" || e.key === "PageUp") {
                 e.preventDefault();
@@ -161,16 +152,19 @@ class DocReader {
         if (zoomOutBtn) zoomOutBtn.addEventListener("click", this.zoomOut);
         window.addEventListener("keydown", this._onKeyDown);
 
-        Promise.all([loadPdfjs(), fs.promises.readFile(filePath)]).then(([pdfjsLib, buffer]) => {
-            return pdfjsLib.getDocument({ data: new Uint8Array(buffer) }).promise;
-        }).then((pdfDoc_) => {
+        Promise.all([loadPdfjs(), window.edex.fs.readBinaryFile(filePath)]).then(([pdfjsLib, fileRes]) => {
+            if (!fileRes || !fileRes.ok || !fileRes.data) {
+                throw new Error((fileRes && fileRes.error) || "Unable to read PDF file");
+            }
+            return pdfjsLib.getDocument({ data: new Uint8Array(fileRes.data) }).promise;
+        }).then(pdfDoc_ => {
             if (destroyed || !document.getElementById(modalElementId)) {
                 if (typeof pdfDoc_.destroy === "function") pdfDoc_.destroy();
                 return null;
             }
             pdfDoc = pdfDoc_;
             return pdfDoc.getPage(1);
-        }).then((firstPage) => {
+        }).then(firstPage => {
             if (!firstPage || destroyed || !document.getElementById(modalElementId)) return;
             const unscaled = firstPage.getViewport({ scale: 1 });
             if (container) {
@@ -183,16 +177,23 @@ class DocReader {
                 baseScale = Math.min(2.5, Math.max(0.4, fitScale));
             }
             this.renderPage(pageNum);
-        }).catch((err) => {
+        }).catch(err => {
             if (destroyed) return;
-            electron.ipcRenderer.send("log", "error", `DocReader: Failed to load PDF (${filePath}): ${err.message || err}`);
+            const errText = err && err.message ? err.message : String(err);
+            window.edex.app.log("error", `DocReader: Failed to load PDF (${filePath}): ${errText}`);
             if (container) {
-                container.innerHTML = `<p style="padding: 1em;">Failed to load PDF: ${window._escapeHtml ? window._escapeHtml(String(err.message || err)) : String(err.message || err)}</p>`;
+                container.innerHTML = "";
+                const p = document.createElement("p");
+                p.style.padding = "1em";
+                p.textContent = `Failed to load PDF: ${errText}`;
+                container.appendChild(p);
             }
         });
     }
 }
 
-module.exports = {
-    DocReader
-};
+if (typeof module !== "undefined" && module.exports) {
+    module.exports = {
+        DocReader
+    };
+}
