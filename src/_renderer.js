@@ -166,6 +166,12 @@ window._buildTerminalFontFamily = primary => {
     return result.join(", ");
 };
 
+window._kbLoadGeneration = 0;
+window._activeKbMacroPrompt = null;
+window._themeLoadGeneration = 0;
+window._activeThemeCssPrompt = null;
+window._currentThemeMeta = null;
+
 // Load UI theme from main-process theme bundle { theme, terminalPalette, fontUrls, isBuiltIn, hasExternalCss, trusted, assetHash, themeName }
 window._loadTheme = (themeBundle, opts = {}) => {
     const theme = (themeBundle && themeBundle.theme) ? themeBundle.theme : themeBundle;
@@ -173,6 +179,24 @@ window._loadTheme = (themeBundle, opts = {}) => {
     const terminalPalette = (themeBundle && themeBundle.terminalPalette) || null;
     const hasMeta = Boolean(themeBundle && Object.prototype.hasOwnProperty.call(themeBundle, "isBuiltIn"));
     const applyInjectCss = !hasMeta || themeBundle.isBuiltIn !== false || themeBundle.trusted === true || opts.allowExternalCss === true;
+
+    const nextThemeName = themeBundle && typeof themeBundle.themeName === "string" ? themeBundle.themeName : null;
+    const nextAssetHash = themeBundle && typeof themeBundle.assetHash === "string" ? themeBundle.assetHash : null;
+    const prevMeta = window._currentThemeMeta;
+    window._themeLoadGeneration += 1;
+    if (
+        window._activeThemeCssPrompt &&
+        (!prevMeta || prevMeta.themeName !== nextThemeName || prevMeta.assetHash !== nextAssetHash || applyInjectCss)
+    ) {
+        const stalePrompt = window._activeThemeCssPrompt;
+        window._activeThemeCssPrompt = null;
+        try { stalePrompt.close(); } catch {}
+    }
+    window._currentThemeMeta = {
+        themeName: nextThemeName,
+        assetHash: nextAssetHash,
+        loadGeneration: window._themeLoadGeneration
+    };
 
     const existingStyle = document.querySelector("style.theming");
     if (existingStyle) existingStyle.remove();
@@ -277,8 +301,26 @@ window._loadTheme = (themeBundle, opts = {}) => {
     }
 };
 
-window._promptExternalThemeCss = themeBundle => {
+window._promptExternalThemeCss = (themeBundle, meta = {}) => {
     if (!themeBundle || !themeBundle.hasExternalCss || themeBundle.trusted) return;
+    if (window._activeThemeCssPrompt) {
+        const prior = window._activeThemeCssPrompt;
+        window._activeThemeCssPrompt = null;
+        try { prior.close(); } catch {}
+    }
+    const expectedName = typeof themeBundle.themeName === "string" ? themeBundle.themeName : null;
+    const expectedHash = typeof themeBundle.assetHash === "string" ? themeBundle.assetHash : null;
+    const expectedGen = Number.isInteger(meta.loadGeneration) ? meta.loadGeneration : window._themeLoadGeneration;
+    const isStillActiveTheme = () => {
+        const cur = window._currentThemeMeta;
+        return Boolean(
+            cur &&
+            cur.themeName === expectedName &&
+            cur.assetHash === expectedHash &&
+            cur.loadGeneration === expectedGen
+        );
+    };
+
     const esc = window._escapeHtml;
     const modalInst = new Modal({
         type: "custom",
@@ -288,24 +330,51 @@ window._promptExternalThemeCss = themeBundle => {
             {
                 label: "Allow Custom CSS",
                 onClick: async () => {
+                    if (!isStillActiveTheme()) {
+                        if (modalInst) modalInst.close();
+                        return;
+                    }
                     const res = await window.edex.config.trustExternalAsset(
                         "theme",
-                        themeBundle.themeName,
-                        themeBundle.assetHash
+                        expectedName,
+                        expectedHash
                     ).catch(() => ({ ok: false }));
-                    if (res && res.ok) {
+                    if (res && res.ok && isStillActiveTheme()) {
                         themeBundle.trusted = true;
                         window._loadTheme(themeBundle, { allowExternalCss: true });
-                        if (modalInst) modalInst.close();
                     }
+                    if (modalInst) modalInst.close();
                 }
             }
         ]
+    }, () => {
+        if (window._activeThemeCssPrompt === modalInst) {
+            window._activeThemeCssPrompt = null;
+        }
     });
+    window._activeThemeCssPrompt = modalInst;
 };
 
-window._promptExternalKeyboardMacros = kbBundle => {
+window._promptExternalKeyboardMacros = (kbBundle, meta = {}) => {
     if (!kbBundle || !kbBundle.hasExternalMacros || kbBundle.trusted) return;
+    if (window._activeKbMacroPrompt) {
+        const prior = window._activeKbMacroPrompt;
+        window._activeKbMacroPrompt = null;
+        try { prior.close(); } catch {}
+    }
+    const expectedKb = meta.keyboardInstance || window.keyboard || null;
+    const expectedName = typeof kbBundle.kbName === "string" ? kbBundle.kbName : null;
+    const expectedHash = typeof kbBundle.assetHash === "string" ? kbBundle.assetHash : null;
+    const expectedGen = Number.isInteger(meta.loadGeneration) ? meta.loadGeneration : window._kbLoadGeneration;
+    const isStillActiveKeyboard = () => Boolean(
+        expectedKb &&
+        window.keyboard === expectedKb &&
+        window._kbLoadGeneration === expectedGen &&
+        expectedKb._layoutName === expectedName &&
+        expectedKb._assetHash === expectedHash &&
+        expectedKb._loadGeneration === expectedGen
+    );
+
     const esc = window._escapeHtml;
     const modalInst = new Modal({
         type: "custom",
@@ -315,22 +384,36 @@ window._promptExternalKeyboardMacros = kbBundle => {
             {
                 label: "Authorize Macros",
                 onClick: async () => {
+                    if (!isStillActiveKeyboard()) {
+                        if (modalInst) modalInst.close();
+                        return;
+                    }
                     const res = await window.edex.config.trustExternalAsset(
                         "keyboard",
-                        kbBundle.kbName,
-                        kbBundle.assetHash
+                        expectedName,
+                        expectedHash
                     ).catch(() => ({ ok: false }));
-                    if (res && res.ok) {
+                    if (res && res.ok && isStillActiveKeyboard()) {
                         kbBundle.trusted = true;
-                        if (window.keyboard && typeof window.keyboard.authorizeExternalMacros === "function") {
-                            window.keyboard.authorizeExternalMacros();
+                        if (typeof expectedKb.authorizeExternalMacros === "function") {
+                            expectedKb.authorizeExternalMacros({
+                                keyboardInstance: expectedKb,
+                                kbName: expectedName,
+                                assetHash: expectedHash,
+                                loadGeneration: expectedGen
+                            });
                         }
-                        if (modalInst) modalInst.close();
                     }
+                    if (modalInst) modalInst.close();
                 }
             }
         ]
+    }, () => {
+        if (window._activeKbMacroPrompt === modalInst) {
+            window._activeKbMacroPrompt = null;
+        }
     });
+    window._activeKbMacroPrompt = modalInst;
     const host = document.querySelector(`#modal_${modalInst.id} .edex_kb_macro_prompt`);
     if (host) {
         const desc = document.createElement("h5");
@@ -570,13 +653,19 @@ async function initUI() {
     </section>`;
 
     const kbBundle = await window.edex.config.loadKeyboard(window.settings.keyboard || "en-US").catch(() => null);
+    const initKbGen = ++window._kbLoadGeneration;
     window.keyboard = new Keyboard({
         layoutBundle: kbBundle,
         layoutName: window.settings.keyboard || "en-US",
+        loadGeneration: initKbGen,
         container: "keyboard"
     });
     if (kbBundle && kbBundle.hasExternalMacros && !kbBundle.trusted) {
         window._pendingExternalKbBundle = kbBundle;
+        window._pendingExternalKbMeta = {
+            keyboardInstance: window.keyboard,
+            loadGeneration: initKbGen
+        };
     }
 
     await _delay(10);
@@ -731,8 +820,10 @@ async function initUI() {
     }
     if (window._pendingExternalKbBundle) {
         const pendingKb = window._pendingExternalKbBundle;
+        const pendingKbMeta = window._pendingExternalKbMeta || {};
         window._pendingExternalKbBundle = null;
-        window._promptExternalKeyboardMacros(pendingKb);
+        window._pendingExternalKbMeta = null;
+        window._promptExternalKeyboardMacros(pendingKb, pendingKbMeta);
     }
 }
 
@@ -745,17 +836,29 @@ window.themeChanger = theme => {
 };
 
 window.remakeKeyboard = async layout => {
+    const myGen = ++window._kbLoadGeneration;
+    if (window._activeKbMacroPrompt) {
+        const stalePrompt = window._activeKbMacroPrompt;
+        window._activeKbMacroPrompt = null;
+        try { stalePrompt.close(); } catch {}
+    }
     const targetName = layout || window.settings.keyboard || "en-US";
     const kbBundle = await window.edex.config.loadKeyboard(targetName).catch(() => null);
+    if (myGen !== window._kbLoadGeneration) return;
     document.getElementById("keyboard").innerHTML = "";
-    window.keyboard = new Keyboard({
+    const kbInst = new Keyboard({
         layoutBundle: kbBundle,
         layoutName: targetName,
+        loadGeneration: myGen,
         container: "keyboard"
     });
+    window.keyboard = kbInst;
     window.edex.config.setKbOverride(targetName).catch(() => {});
     if (kbBundle && kbBundle.hasExternalMacros && !kbBundle.trusted) {
-        window._promptExternalKeyboardMacros(kbBundle);
+        window._promptExternalKeyboardMacros(kbBundle, {
+            keyboardInstance: kbInst,
+            loadGeneration: myGen
+        });
     }
 };
 

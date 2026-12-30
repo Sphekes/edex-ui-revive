@@ -54,9 +54,19 @@ function isPasswordInputEl(el) {
 class Keyboard {
     constructor(opts) {
         if (!opts || (!opts.layout && !opts.layoutData && !opts.layoutBundle && !opts.layoutName) || !opts.container) throw "Missing options";
+        this._layoutName = opts.layoutName || null;
+        this._assetHash = null;
+        this._loadGeneration = Number.isInteger(opts.loadGeneration) ? opts.loadGeneration : 0;
         this._blockExternalMacros = false;
-        this.authorizeExternalMacros = () => {
+        this.authorizeExternalMacros = expected => {
+            if (expected && typeof expected === "object") {
+                if (expected.keyboardInstance !== this) return false;
+                if (expected.kbName !== this._layoutName) return false;
+                if (expected.assetHash !== this._assetHash) return false;
+                if (expected.loadGeneration !== this._loadGeneration) return false;
+            }
             this._blockExternalMacros = false;
+            return true;
         };
         this.ctrlseq = ["", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", ""];
         this.container = document.getElementById(opts.container);
@@ -345,9 +355,12 @@ class Keyboard {
         const applyLayoutBundle = raw => {
             if (!raw || typeof raw !== "object") return;
             if (Object.prototype.hasOwnProperty.call(raw, "layout") && Object.prototype.hasOwnProperty.call(raw, "isBuiltIn")) {
+                this._layoutName = raw.kbName || this._layoutName;
+                this._assetHash = typeof raw.assetHash === "string" ? raw.assetHash : null;
                 this._blockExternalMacros = Boolean(!raw.isBuiltIn && raw.hasExternalMacros && !raw.trusted);
                 buildLayoutDOM(raw.layout);
             } else {
+                this._assetHash = null;
                 this._blockExternalMacros = false;
                 buildLayoutDOM(raw);
             }
@@ -360,8 +373,12 @@ class Keyboard {
         } else {
             const kbName = opts.layoutName
                 || String(opts.layout || "en-US").split(/[\\/]/).pop().replace(/\.json$/i, "");
+            this._layoutName = kbName;
             window.edex.config.loadKeyboard(kbName)
-                .then(applyLayoutBundle)
+                .then(raw => {
+                    if (window.keyboard && window.keyboard !== this) return;
+                    applyLayoutBundle(raw);
+                })
                 .catch(err => console.warn("Failed to load keyboard layout:", err));
         }
 
