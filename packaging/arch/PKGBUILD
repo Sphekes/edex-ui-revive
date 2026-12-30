@@ -1,0 +1,75 @@
+# Maintainer: Sphekes <https://github.com/Sphekes>
+# Upstream: https://github.com/GitSquared/edex-ui
+
+pkgname=edex-ui-revive
+pkgver=3.0.0
+pkgrel=1
+pkgdesc='Fullscreen, cross-platform sci-fi terminal emulator and system monitor (Wayland & Electron 45 continuation of eDEX-UI)'
+arch=('x86_64')
+url='https://github.com/Sphekes/edex-ui-revive'
+license=('GPL-3.0-or-later')
+provides=('edex-ui')
+conflicts=('edex-ui')
+# Bundled Electron 45 runtime (Route 1) is used because Arch extra does not yet package electron45.
+depends=(
+  'alsa-lib'
+  'at-spi2-core'
+  'cairo'
+  'dbus'
+  'expat'
+  'glib2'
+  'glibc'
+  'gtk3'
+  'libcups'
+  'libgcc'
+  'libstdc++'
+  'libx11'
+  'libxcb'
+  'libxcomposite'
+  'libxdamage'
+  'libxext'
+  'libxfixes'
+  'libxkbcommon'
+  'libxrandr'
+  'mesa'
+  'nspr'
+  'nss'
+  'pango'
+  'systemd-libs'
+)
+makedepends=('nodejs' 'npm' 'rsync' 'python' 'gcc' 'make')
+options=('!strip' '!debug')
+source=(
+  "${pkgname}-${pkgver}.tar.gz::${url}/archive/refs/tags/v${pkgver}.tar.gz"
+  'edex-ui.sh'
+  'edex-ui.desktop'
+)
+# Replace 'SKIP' with the real release tarball checksum after tagging v3.0.0 on GitHub.
+sha256sums=(
+  'SKIP'
+  '3ad88479875c42b55325c70bdd281522b1361c689e883d2afb72fbf46fe27d47'
+  '7fe6d4ab2ddaa4f1127a524e4104e043baa4cc77c9bc94cc52aa9b51c93fa51e'
+)
+
+build() {
+  cd "${pkgname}-${pkgver}"
+  npm ci
+  npm run build-linux-dir
+}
+
+package() {
+  cd "${pkgname}-${pkgver}"
+
+  install -d "${pkgdir}/usr/lib/${pkgname}"
+  cp -a dist/linux-unpacked/. "${pkgdir}/usr/lib/${pkgname}/"
+
+  install -Dm755 "${srcdir}/edex-ui.sh" "${pkgdir}/usr/bin/edex-ui"
+  install -Dm644 "${srcdir}/edex-ui.desktop" "${pkgdir}/usr/share/applications/edex-ui.desktop"
+
+  for size in 16 24 32 48 64 96 128 256 512; do
+    install -Dm644 "media/linuxIcons/${size}x${size}.png" \
+      "${pkgdir}/usr/share/icons/hicolor/${size}x${size}/apps/edex-ui.png"
+  done
+
+  install -Dm644 LICENSE "${pkgdir}/usr/share/licenses/${pkgname}/LICENSE"
+}

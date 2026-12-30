@@ -1,0 +1,9 @@
+[Desktop Entry]
+Name=eDEX-UI
+Comment=A science fiction desktop running everywhere.
+Exec=/usr/bin/edex-ui %U
+Icon=edex-ui
+Terminal=false
+Type=Application
+Categories=System;TerminalEmulator;
+StartupWMClass=eDEX-UI
