@@ -4,6 +4,7 @@ const os = require("os");
 const http = require("http");
 const https = require("https");
 const zlib = require("zlib");
+const { Transform } = require("stream");
 const { pipeline } = require("stream/promises");
 
 const DEFAULT_MAXMIND_URL = "https://download.maxmind.com/geoip/databases/GeoLite2-City/download?suffix=tar.gz";
@@ -11,6 +12,7 @@ const DEFAULT_DBIP_BASE_URL = "https://download.db-ip.com/free";
 const DEFAULT_TIMEOUT_MS = 15000;
 const DEFAULT_MAXMIND_TTL_MS = 7 * 86400 * 1000;
 const DEFAULT_DBIP_TTL_MS = 30 * 86400 * 1000;
+const DEFAULT_MAX_DECOMPRESSED_BYTES = 512 * 1024 * 1024;
 const MAX_REDIRECTS = 5;
 const MAX_HEADER_PAYLOAD_BYTES = 64 * 1024;
 
@@ -88,26 +90,23 @@ function parseTarHeaderName(header) {
 }
 
 function parsePaxPath(payload) {
-    const text = payload.toString("utf8");
-    let offset = 0;
+    if (!Buffer.isBuffer(payload)) return null;
+    let byteOffset = 0;
     let foundPath = null;
-    while (offset < text.length) {
-        const spaceIdx = text.indexOf(" ", offset);
+    while (byteOffset < payload.length) {
+        const spaceIdx = payload.indexOf(0x20, byteOffset);
         if (spaceIdx === -1) break;
-        const lenStr = text.slice(offset, spaceIdx);
+        const lenStr = payload.subarray(byteOffset, spaceIdx).toString("ascii");
         const recLen = parseInt(lenStr, 10);
-        if (!Number.isFinite(recLen) || recLen <= 0) break;
-        const byteSlice = payload.subarray(offset, offset + recLen).toString("utf8");
-        const entryStart = byteSlice.indexOf(" ");
-        if (entryStart !== -1) {
-            const kv = byteSlice.slice(entryStart + 1).replace(/\n$/, "");
-            const eqIdx = kv.indexOf("=");
-            if (eqIdx !== -1 && kv.slice(0, eqIdx) === "path") {
-                foundPath = kv.slice(eqIdx + 1);
-            }
+        if (!Number.isFinite(recLen) || recLen <= 0 || byteOffset + recLen > payload.length) break;
+        const recEnd = byteOffset + recLen;
+        if (spaceIdx >= recEnd) break;
+        const recordStr = payload.subarray(spaceIdx + 1, recEnd).toString("utf8").replace(/\n$/, "");
+        const eqIdx = recordStr.indexOf("=");
+        if (eqIdx !== -1 && recordStr.slice(0, eqIdx) === "path") {
+            foundPath = recordStr.slice(eqIdx + 1);
         }
-        // Advance using character length of the UTF-8 record slice
-        offset += byteSlice.length;
+        byteOffset = recEnd;
     }
     return foundPath;
 }
@@ -127,6 +126,9 @@ class GeoIPManager {
         this.timeoutMs = Number.isFinite(options.timeoutMs) ? options.timeoutMs : DEFAULT_TIMEOUT_MS;
         this.maxmindTtlMs = Number.isFinite(options.maxmindTtlMs) ? options.maxmindTtlMs : DEFAULT_MAXMIND_TTL_MS;
         this.dbipTtlMs = Number.isFinite(options.dbipTtlMs) ? options.dbipTtlMs : DEFAULT_DBIP_TTL_MS;
+        this.maxDecompressedBytes = Number.isFinite(options.maxDecompressedBytes) && options.maxDecompressedBytes > 0
+            ? options.maxDecompressedBytes
+            : DEFAULT_MAX_DECOMPRESSED_BYTES;
         this.now = typeof options.now === "function" ? options.now : () => Date.now();
         this.metaPath = path.join(this.cacheDir, "geoip-meta.json");
         this._bgRefreshing = false;
@@ -288,6 +290,14 @@ class GeoIPManager {
                         fail(new Error("Invalid redirect location"));
                         return;
                     }
+                    if (nextUrl.protocol !== "https:" && nextUrl.protocol !== "http:") {
+                        fail(new Error("Unsupported redirect protocol"));
+                        return;
+                    }
+                    if (currentUrl.protocol === "https:" && nextUrl.protocol !== "https:") {
+                        fail(new Error("Refused HTTPS to HTTP redirect downgrade"));
+                        return;
+                    }
                     const nextHeaders = (nextUrl.origin !== currentUrl.origin || nextUrl.hostname !== currentUrl.hostname)
                         ? stripAuthHeaders(headers)
                         : Object.assign({}, headers);
@@ -332,9 +342,22 @@ class GeoIPManager {
     async _extractMmdbFromGz(readableStream, destTmpPath) {
         const gunzip = zlib.createGunzip();
         const out = fs.createWriteStream(destTmpPath);
+        const maxBytes = this.maxDecompressedBytes;
+        let written = 0;
+        const limiter = new Transform({
+            transform(chunk, enc, cb) {
+                written += chunk.length;
+                if (written > maxBytes) {
+                    cb(new Error("Decompressed GeoIP database exceeds size limit"));
+                    return;
+                }
+                cb(null, chunk);
+            }
+        });
         try {
-            await pipeline(readableStream, gunzip, out);
+            await pipeline(readableStream, gunzip, limiter, out);
         } catch (err) {
+            try { gunzip.destroy(); } catch {}
             try { readableStream.destroy(); } catch {}
             try { fs.unlinkSync(destTmpPath); } catch {}
             throw err;
@@ -344,6 +367,8 @@ class GeoIPManager {
     _extractMmdbFromTarGz(readableStream, destTmpPath) {
         return new Promise((resolve, reject) => {
             const gunzip = zlib.createGunzip();
+            const maxBytes = this.maxDecompressedBytes;
+            let totalDecompressed = 0;
             let state = "header"; // header | skip | extract | longname | pax | done
             let remaining = 0;
             let padding = 0;
@@ -402,6 +427,10 @@ class GeoIPManager {
                         const size = parseTarSize(header);
                         if (size < 0) {
                             cleanupFail(new Error("Invalid tar entry size"));
+                            return;
+                        }
+                        if (size > maxBytes) {
+                            cleanupFail(new Error("Decompressed GeoIP archive exceeds size limit"));
                             return;
                         }
 
@@ -516,6 +545,11 @@ class GeoIPManager {
 
             gunzip.on("data", chunk => {
                 if (settled || state === "done") return;
+                totalDecompressed += chunk.length;
+                if (totalDecompressed > maxBytes) {
+                    cleanupFail(new Error("Decompressed GeoIP archive exceeds size limit"));
+                    return;
+                }
                 buffer = buffer.length > 0 ? Buffer.concat([buffer, chunk]) : chunk;
                 processBuffer();
             });
@@ -712,6 +746,8 @@ module.exports = {
     GeoIPManager,
     DEFAULT_MAXMIND_URL,
     DEFAULT_DBIP_BASE_URL,
+    DEFAULT_MAX_DECOMPRESSED_BYTES,
+    parsePaxPath,
     expandHome,
     getDefaultSystemPaths
 };
