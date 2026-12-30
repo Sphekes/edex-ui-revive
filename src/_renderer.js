@@ -177,61 +177,96 @@ window._loadTheme = (themeBundle, opts = {}) => {
     const existingStyle = document.querySelector("style.theming");
     if (existingStyle) existingStyle.remove();
 
+    const clampByte = (val, fallback = 255) => {
+        const n = Number(val);
+        return Number.isFinite(n) ? Math.min(255, Math.max(0, Math.round(n))) : fallback;
+    };
+    const safeCssColor = (val, fallback) => {
+        if (typeof val !== "string") return fallback;
+        const trimmed = val.trim();
+        return /^(?:#[0-9a-fA-F]{3,8}|rgba?\(\s*[\d.,\s%]+\)|hsla?\(\s*[\d.,\s%deg]+\)|[a-zA-Z]{1,32})$/.test(trimmed)
+            ? trimmed
+            : fallback;
+    };
+    const safeFontName = (val, fallback) => {
+        if (typeof val !== "string") return fallback;
+        const cleaned = val.trim().slice(0, 128);
+        return (cleaned && /^[a-zA-Z0-9\s._-]+$/.test(cleaned)) ? cleaned : fallback;
+    };
+
+    const colors = (theme && theme.colors && typeof theme.colors === "object") ? theme.colors : {};
+    const cssvars = (theme && theme.cssvars && typeof theme.cssvars === "object") ? theme.cssvars : {};
+    const term = (theme && theme.terminal && typeof theme.terminal === "object") ? theme.terminal : {};
+
+    const safeFontMain = safeFontName(cssvars.font_main, "United Sans Medium");
+    const safeFontMainLight = safeFontName(cssvars.font_main_light, "United Sans Light");
+    const safeTermFont = safeFontName(term.fontFamily, "Fira Mono");
+    const colorR = clampByte(colors.r, 255);
+    const colorG = clampByte(colors.g, 255);
+    const colorB = clampByte(colors.b, 255);
+    const safeColorBlack = safeCssColor(colors.black, "#000000");
+    const safeColorLightBlack = safeCssColor(colors.light_black, "#05080d");
+    const safeColorGrey = safeCssColor(colors.grey, "#262827");
+    const safeColorRed = safeCssColor(colors.red, "red");
+    const safeColorYellow = safeCssColor(colors.yellow, "yellow");
+
     // Load bundled fonts safely from file:// URLs resolved by main process
     if (fontUrls.main) {
-        const mainFont = new FontFace(theme.cssvars.font_main, `url("${fontUrls.main}")`);
+        const mainFont = new FontFace(safeFontMain, `url("${fontUrls.main}")`);
         document.fonts.add(mainFont);
-        document.fonts.load("12px " + theme.cssvars.font_main);
+        document.fonts.load("12px " + safeFontMain);
     }
     if (fontUrls.mainLight) {
-        const lightFont = new FontFace(theme.cssvars.font_main_light, `url("${fontUrls.mainLight}")`);
+        const lightFont = new FontFace(safeFontMainLight, `url("${fontUrls.mainLight}")`);
         document.fonts.add(lightFont);
-        document.fonts.load("12px " + theme.cssvars.font_main_light);
+        document.fonts.load("12px " + safeFontMainLight);
     }
     if (fontUrls.terminal) {
-        const termFont = new FontFace(theme.terminal.fontFamily, `url("${fontUrls.terminal}")`);
+        const termFont = new FontFace(safeTermFont, `url("${fontUrls.terminal}")`);
         document.fonts.add(termFont);
-        document.fonts.load("12px " + theme.terminal.fontFamily);
+        document.fonts.load("12px " + safeTermFont);
     }
 
-    const termFontStack = window._buildTerminalFontFamily(theme.terminal.fontFamily);
+    const termFontStack = window._buildTerminalFontFamily(safeTermFont);
+    const rootStyle = document.documentElement && document.documentElement.style;
+    if (rootStyle && typeof rootStyle.setProperty === "function") {
+        rootStyle.setProperty("--font_main", `"${safeFontMain}"`);
+        rootStyle.setProperty("--font_main_light", `"${safeFontMainLight}"`);
+        rootStyle.setProperty("--font_mono", termFontStack);
+        rootStyle.setProperty("--color_r", String(colorR));
+        rootStyle.setProperty("--color_g", String(colorG));
+        rootStyle.setProperty("--color_b", String(colorB));
+        rootStyle.setProperty("--color_black", safeColorBlack);
+        rootStyle.setProperty("--color_light_black", safeColorLightBlack);
+        rootStyle.setProperty("--color_grey", safeColorGrey);
+        rootStyle.setProperty("--color_red", safeColorRed);
+        rootStyle.setProperty("--color_yellow", safeColorYellow);
+    }
 
+    const noCursor = Boolean(window.settings.nocursorOverride || window.settings.nocursor);
+    const styleParts = [
+        `body { font-family: var(--font_main), sans-serif; cursor: ${noCursor ? "none" : "default"} !important; }`
+    ];
+    if (noCursor) {
+        styleParts.push(`* { cursor: none !important; }`);
+    }
+    if (applyInjectCss && theme.injectCSS) {
+        styleParts.push(window._purifyCSS(theme.injectCSS));
+    }
     const styleEl = document.createElement("style");
     styleEl.className = "theming";
-    styleEl.textContent = `
-    :root {
-        --font_main: "${window._purifyCSS(theme.cssvars.font_main)}";
-        --font_main_light: "${window._purifyCSS(theme.cssvars.font_main_light)}";
-        --font_mono: ${window._purifyCSS(termFontStack)};
-        --color_r: ${window._purifyCSS(theme.colors.r)};
-        --color_g: ${window._purifyCSS(theme.colors.g)};
-        --color_b: ${window._purifyCSS(theme.colors.b)};
-        --color_black: ${window._purifyCSS(theme.colors.black)};
-        --color_light_black: ${window._purifyCSS(theme.colors.light_black)};
-        --color_grey: ${window._purifyCSS(theme.colors.grey)};
-
-        /* Used for error and warning modals */
-        --color_red: ${window._purifyCSS(theme.colors.red) || "red"};
-        --color_yellow: ${window._purifyCSS(theme.colors.yellow) || "yellow"};
-    }
-
-    body {
-        font-family: var(--font_main), sans-serif;
-        cursor: ${(window.settings.nocursorOverride || window.settings.nocursor) ? "none" : "default"} !important;
-    }
-
-    * {
-        ${(window.settings.nocursorOverride || window.settings.nocursor) ? "cursor: none !important;" : ""}
-    }
-
-    ${applyInjectCss ? window._purifyCSS(theme.injectCSS || "") : ""}
-    `;
+    styleEl.textContent = styleParts.join("\n");
     document.head.appendChild(styleEl);
 
     window.theme = theme;
-    window.theme.r = theme.colors.r;
-    window.theme.g = theme.colors.g;
-    window.theme.b = theme.colors.b;
+    if (window.theme.colors && typeof window.theme.colors === "object") {
+        window.theme.colors.r = colorR;
+        window.theme.colors.g = colorG;
+        window.theme.colors.b = colorB;
+    }
+    window.theme.r = colorR;
+    window.theme.g = colorG;
+    window.theme.b = colorB;
     if (terminalPalette) {
         window.theme.terminalPalette = terminalPalette;
     }

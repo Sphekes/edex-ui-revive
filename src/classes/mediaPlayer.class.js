@@ -8,7 +8,11 @@ class MediaPlayer {
                 if (loaded) icons = loaded;
             }).catch(() => {});
         }
-        const iconcolor = `rgb(${window.theme.r}, ${window.theme.g}, ${window.theme.b})`;
+        const clampColorByte = val => {
+            const num = Number(val);
+            return Number.isFinite(num) ? Math.min(255, Math.max(0, Math.round(num))) : 255;
+        };
+        const iconcolor = `rgb(${clampColorByte(window.theme && window.theme.r)}, ${clampColorByte(window.theme && window.theme.g)}, ${clampColorByte(window.theme && window.theme.b)})`;
         const mediaContainer = document.getElementById(modalElementId).querySelector(".media_container");
         const media = document.getElementById(modalElementId).querySelector(type);
         const mediaControls = document.getElementById(modalElementId).querySelector(".media_controls");

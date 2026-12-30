@@ -23,6 +23,7 @@ const {
     stripDangerousKeys,
     sanitizeSettingsForRenderer,
     mergeSettingsPreservingSecrets,
+    sanitizeThemeForRenderer,
     resolveThemePalette,
     atomicWriteFileSync
 } = require("./security.js");
@@ -478,7 +479,8 @@ function registerMainIpc(ctx) {
             throw new Error(`Theme not found: ${themeName}`);
         }
         const rawText = fs.readFileSync(themePath, "utf8");
-        const theme = JSON.parse(rawText);
+        const rawTheme = JSON.parse(rawText);
+        const theme = sanitizeThemeForRenderer(rawTheme);
         const terminalPalette = resolveThemePalette(theme);
         const fontUrls = {
             main: makeFontUrl(theme && theme.cssvars && theme.cssvars.font_main),

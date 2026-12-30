@@ -590,6 +590,109 @@ function sanitizeCssColor(val, fallback = "#000000") {
     return fallback;
 }
 
+function clampColorByte(val, fallback = 255) {
+    const num = Number(val);
+    if (!Number.isFinite(num)) return fallback;
+    return Math.min(255, Math.max(0, Math.round(num)));
+}
+
+function sanitizeFontName(val, fallback = "") {
+    if (typeof val !== "string") return fallback;
+    const cleaned = val.trim().slice(0, 128);
+    if (!cleaned) return fallback;
+    if (!/^[a-zA-Z0-9\s._-]+$/.test(cleaned)) return fallback;
+    return cleaned;
+}
+
+function sanitizeThemeForRenderer(rawTheme) {
+    const src = stripDangerousKeys(rawTheme);
+    const srcColors = stripDangerousKeys(src.colors);
+    const srcCss = stripDangerousKeys(src.cssvars);
+    const srcTerm = stripDangerousKeys(src.terminal);
+    const srcGlobe = stripDangerousKeys(src.globe);
+
+    const colors = {
+        r: clampColorByte(srcColors.r, 255),
+        g: clampColorByte(srcColors.g, 255),
+        b: clampColorByte(srcColors.b, 255),
+        black: sanitizeCssColor(srcColors.black, "#000000"),
+        light_black: sanitizeCssColor(srcColors.light_black, "#05080d"),
+        grey: sanitizeCssColor(srcColors.grey, "#262827"),
+        red: sanitizeCssColor(srcColors.red, "red"),
+        yellow: sanitizeCssColor(srcColors.yellow, "yellow")
+    };
+    for (const [k, v] of Object.entries(srcColors)) {
+        if (Object.prototype.hasOwnProperty.call(colors, k)) continue;
+        if (typeof v === "string") {
+            const safeColor = sanitizeCssColor(v, "");
+            if (safeColor) colors[k] = safeColor;
+        } else if (typeof v === "number" && Number.isFinite(v)) {
+            colors[k] = clampColorByte(v, 0);
+        }
+    }
+
+    const cssvars = {
+        font_main: sanitizeFontName(srcCss.font_main, "United Sans Medium"),
+        font_main_light: sanitizeFontName(srcCss.font_main_light, "United Sans Light")
+    };
+    for (const [k, v] of Object.entries(srcCss)) {
+        if (Object.prototype.hasOwnProperty.call(cssvars, k)) continue;
+        if (typeof v === "string") {
+            const safeFont = sanitizeFontName(v, "");
+            if (safeFont) cssvars[k] = safeFont;
+        }
+    }
+
+    const allowedCursorStyles = new Set(["block", "underline", "bar"]);
+    const terminal = {
+        fontFamily: sanitizeFontName(srcTerm.fontFamily, "Fira Mono"),
+        cursorStyle: (typeof srcTerm.cursorStyle === "string" && allowedCursorStyles.has(srcTerm.cursorStyle))
+            ? srcTerm.cursorStyle
+            : "block"
+    };
+    if (srcTerm.foreground !== undefined) terminal.foreground = sanitizeCssColor(srcTerm.foreground, "#ffffff");
+    if (srcTerm.background !== undefined) terminal.background = sanitizeCssColor(srcTerm.background, "#000000");
+    if (srcTerm.cursor !== undefined) terminal.cursor = sanitizeCssColor(srcTerm.cursor, "#ffffff");
+    if (srcTerm.cursorAccent !== undefined) terminal.cursorAccent = sanitizeCssColor(srcTerm.cursorAccent, "#000000");
+    if (srcTerm.selection !== undefined) terminal.selection = sanitizeCssColor(srcTerm.selection, "rgba(255,255,255,0.3)");
+    if (srcTerm.selectionBackground !== undefined) terminal.selectionBackground = sanitizeCssColor(srcTerm.selectionBackground, "rgba(255,255,255,0.3)");
+    if (Array.isArray(srcTerm.colorFilter)) {
+        terminal.colorFilter = srcTerm.colorFilter.filter(item => typeof item === "string");
+    }
+    for (const [k, v] of Object.entries(srcTerm)) {
+        if (Object.prototype.hasOwnProperty.call(terminal, k)) continue;
+        if (typeof v === "boolean") {
+            terminal[k] = v;
+        } else if (typeof v === "number" && Number.isFinite(v)) {
+            terminal[k] = v;
+        } else if (typeof v === "string" && /^font/i.test(k)) {
+            const safeFont = sanitizeFontName(v, "");
+            if (safeFont) terminal[k] = safeFont;
+        } else if (typeof v === "string") {
+            const safeColor = sanitizeCssColor(v, "");
+            if (safeColor) terminal[k] = safeColor;
+        }
+    }
+
+    const globe = {};
+    for (const [k, v] of Object.entries(srcGlobe)) {
+        if (typeof v === "string") {
+            const safeColor = sanitizeCssColor(v, "");
+            if (safeColor) globe[k] = safeColor;
+        } else if (typeof v === "number" && Number.isFinite(v)) {
+            globe[k] = v;
+        } else if (typeof v === "boolean") {
+            globe[k] = v;
+        }
+    }
+
+    const out = { colors, cssvars, terminal, globe };
+    if (typeof src.injectCSS === "string") {
+        out.injectCSS = src.injectCSS;
+    }
+    return out;
+}
+
 function sanitizeSettingsForRenderer(raw) {
     const copy = stripDangerousKeys(raw);
     const hasKey = typeof copy.maxmindLicenseKey === "string" && copy.maxmindLicenseKey.trim().length > 0;
@@ -777,6 +880,9 @@ module.exports = {
     analyzeExternalKeyboard,
     isAuthorizedSender,
     sanitizeCssColor,
+    clampColorByte,
+    sanitizeFontName,
+    sanitizeThemeForRenderer,
     parseShellArgs,
     sanitizeSettingsForRenderer,
     mergeSettingsPreservingSecrets,
