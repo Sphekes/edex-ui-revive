@@ -13,8 +13,13 @@ class TerminalServer {
         this.Ipc = require("electron").ipcMain;
 
         this.renderer = null;
+        this._ownerFrame = null;
+        this._detachOwnerListeners = null;
         this.sessionId = (opts.sessionId !== undefined) ? opts.sessionId : 0;
         this._expectedUiUrl = opts.expectedUiUrl || null;
+        this._getExpectedWebContents = typeof opts.getExpectedWebContents === "function"
+            ? opts.getExpectedWebContents
+            : null;
         this._pendingOutput = "";
         this._dataChannel = "terminal:data:" + this.sessionId;
         this._metaChannel = "terminal:meta:" + this.sessionId;
@@ -175,10 +180,63 @@ class TerminalServer {
             }
         });
 
+        this._isAuthorized = e => {
+            if (!this._expectedUiUrl) return true;
+            return isAuthorizedSender(e, this._expectedUiUrl, this._getExpectedWebContents);
+        };
+
+        this._clearOwner = () => {
+            if (typeof this._detachOwnerListeners === "function") {
+                const detach = this._detachOwnerListeners;
+                this._detachOwnerListeners = null;
+                try { detach(); } catch {}
+            }
+            this.renderer = null;
+            this._ownerFrame = null;
+        };
+
+        this._bindOwner = (sender, frame) => {
+            this._clearOwner();
+            if (!sender || sender.isDestroyed()) return;
+            this.renderer = sender;
+            this._ownerFrame = frame || null;
+
+            const onOwnerGone = () => {
+                if (this.renderer !== sender) return;
+                this._clearOwner();
+                if (!this._closed) this.ondisconnected();
+            };
+            const onOwnerNav = (ev, navUrl, isInPlace, isMainFrame) => {
+                if (!isMainFrame || isInPlace) return;
+                if (this.renderer !== sender) return;
+                this._clearOwner();
+                if (!this._closed) this.ondisconnected();
+            };
+
+            sender.once("destroyed", onOwnerGone);
+            sender.on("did-start-navigation", onOwnerNav);
+            this._detachOwnerListeners = () => {
+                if (!sender.isDestroyed()) {
+                    sender.removeListener("destroyed", onOwnerGone);
+                    sender.removeListener("did-start-navigation", onOwnerNav);
+                }
+            };
+        };
+
+        this.isOwnedBy = (sender, frame) => {
+            if (!this.renderer || this.renderer.isDestroyed()) return false;
+            if (sender !== this.renderer) return false;
+            if (this._ownerFrame && frame !== this._ownerFrame) return false;
+            return true;
+        };
+
         this._onAttach = (e, sid) => {
             if (sid !== this.sessionId || this._closed) return;
-            if (this._expectedUiUrl && !isAuthorizedSender(e, this._expectedUiUrl)) return;
-            this.renderer = e.sender;
+            if (!this._isAuthorized(e)) return;
+            if (this.renderer && !this.renderer.isDestroyed() && this.renderer !== e.sender) {
+                return;
+            }
+            this._bindOwner(e.sender, e.senderFrame);
             if (this._pendingOutput.length > 0) {
                 const buffered = this._pendingOutput;
                 this._pendingOutput = "";
@@ -201,7 +259,7 @@ class TerminalServer {
 
         this._onInput = (e, sid, data) => {
             if (sid !== this.sessionId || this._closed) return;
-            if (this._expectedUiUrl && !isAuthorizedSender(e, this._expectedUiUrl)) return;
+            if (!this._isAuthorized(e) || !this.isOwnedBy(e.sender, e.senderFrame)) return;
             if (typeof data === "string") {
                 this.tty.write(data);
             }
@@ -209,7 +267,7 @@ class TerminalServer {
 
         this._onResize = (e, sid, cols, rows) => {
             if (sid !== this.sessionId || this._closed) return;
-            if (this._expectedUiUrl && !isAuthorizedSender(e, this._expectedUiUrl)) return;
+            if (!this._isAuthorized(e) || !this.isOwnedBy(e.sender, e.senderFrame)) return;
             const c = Math.floor(Number(cols));
             const r = Math.floor(Number(rows));
             if (!Number.isFinite(c) || !Number.isFinite(r) || c < 1 || r < 1) return;
@@ -223,8 +281,8 @@ class TerminalServer {
 
         this._onDetach = (e, sid) => {
             if (sid !== this.sessionId || this._closed) return;
-            if (this._expectedUiUrl && !isAuthorizedSender(e, this._expectedUiUrl)) return;
-            this.renderer = null;
+            if (!this._isAuthorized(e) || !this.isOwnedBy(e.sender, e.senderFrame)) return;
+            this._clearOwner();
             this.ondisconnected();
         };
 
@@ -249,9 +307,11 @@ class TerminalServer {
             this._closed = true;
             clearInterval(this._tick);
             this._cleanupIpc();
-            if (this.renderer && !this.renderer.isDestroyed()) {
+            const activeRenderer = this.renderer;
+            this._clearOwner();
+            if (activeRenderer && !activeRenderer.isDestroyed()) {
                 try {
-                    this.renderer.send(this._exitChannel, code, signal);
+                    activeRenderer.send(this._exitChannel, code, signal);
                 } catch {
                     // Renderer closed
                 }
@@ -260,7 +320,7 @@ class TerminalServer {
         });
 
         this.detachRenderer = () => {
-            this.renderer = null;
+            this._clearOwner();
         };
 
         this.close = () => {
@@ -268,6 +328,7 @@ class TerminalServer {
             this._closed = true;
             clearInterval(this._tick);
             this._cleanupIpc();
+            this._clearOwner();
             try {
                 this.tty.kill();
             } catch {

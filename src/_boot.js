@@ -189,8 +189,14 @@ let currentSettings = null;
 let multithread = null;
 let mainIpcHandle = null;
 
+const getExpectedWebContents = () => (
+    win && !win.isDestroyed() && win.webContents && !win.webContents.isDestroyed()
+        ? win.webContents
+        : null
+);
+
 ipc.on("log", (e, type, content) => {
-    if (!isAuthorizedSender(e, expectedUiUrl)) {
+    if (!isAuthorizedSender(e, expectedUiUrl, getExpectedWebContents)) {
         signale.warn("Blocked unauthorized IPC call on log");
         return;
     }
@@ -533,7 +539,8 @@ app.on('ready', async () => {
         cwd: settings.cwd,
         env: cleanEnv,
         sessionId: 0,
-        expectedUiUrl
+        expectedUiUrl,
+        getExpectedWebContents
     });
     signale.success(`Terminal back-end initialized!`);
     tty.onclosed = (code, signal) => {
@@ -558,6 +565,9 @@ app.on('ready', async () => {
     multithread = require("./_multithread.js");
     if (multithread && typeof multithread.setAuthorizedUrl === "function") {
         multithread.setAuthorizedUrl(expectedUiUrl);
+    }
+    if (multithread && typeof multithread.setAuthorizedWebContentsGetter === "function") {
+        multithread.setAuthorizedWebContentsGetter(getExpectedWebContents);
     }
 
     // Support for more terminals, used for creating tabs (currently limited to 4 extra terms)
@@ -591,7 +601,8 @@ app.on('ready', async () => {
             cwd: tty.tty._cwd || settings.cwd,
             env: cleanEnv,
             sessionId,
-            expectedUiUrl
+            expectedUiUrl,
+            getExpectedWebContents
         });
         signale.success(`New terminal back-end initialized for session #${sessionId}`);
         term.onclosed = (code, signal) => {
@@ -637,6 +648,7 @@ app.on('ready', async () => {
         keyboardsDir: kblayoutsDir,
         fontsDir,
         expectedUiUrl,
+        getExpectedWebContents,
         isWayland,
         getWin: () => win,
         getSettings: () => currentSettings || settings,

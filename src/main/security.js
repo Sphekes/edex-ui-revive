@@ -241,9 +241,17 @@ async function readFileBounded(filePath, maxBytes) {
     }
 }
 
-function isAuthorizedSender(event, expectedUiUrl) {
+function isAuthorizedSender(event, expectedUiUrl, expectedWebContents) {
     if (!expectedUiUrl || typeof expectedUiUrl !== "string") return false;
     if (!event || !event.sender || event.sender.isDestroyed()) return false;
+    if (expectedWebContents !== undefined && expectedWebContents !== null) {
+        const wc = typeof expectedWebContents === "function"
+            ? expectedWebContents()
+            : expectedWebContents;
+        if (!wc || (typeof wc.isDestroyed === "function" && wc.isDestroyed()) || event.sender !== wc) {
+            return false;
+        }
+    }
     if (!event.senderFrame || event.senderFrame !== event.sender.mainFrame) return false;
     const frameUrl = event.senderFrame.url;
     if (typeof frameUrl !== "string") return false;

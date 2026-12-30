@@ -81,6 +81,7 @@ function registerMainIpc(ctx) {
         keyboardsDir,
         fontsDir,
         expectedUiUrl,
+        getExpectedWebContents,
         isWayland,
         getWin,
         getSettings,
@@ -95,7 +96,7 @@ function registerMainIpc(ctx) {
 
     const handleSecure = (channel, handler) => {
         ipc.handle(channel, (e, ...args) => {
-            if (!isAuthorizedSender(e, expectedUiUrl)) {
+            if (!isAuthorizedSender(e, expectedUiUrl, getExpectedWebContents)) {
                 signale.warn(`Blocked unauthorized IPC call on ${channel}`);
                 throw new Error("Unauthorized IPC sender");
             }

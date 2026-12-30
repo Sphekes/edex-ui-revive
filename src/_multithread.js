@@ -135,13 +135,18 @@ if (cluster.isPrimary) {
     });
 
     let authorizedUiUrl = null;
+    let authorizedWebContentsGetter = null;
 
     function setAuthorizedUrl(uiUrl) {
         authorizedUiUrl = typeof uiUrl === "string" ? uiUrl : null;
     }
 
+    function setAuthorizedWebContentsGetter(fn) {
+        authorizedWebContentsGetter = typeof fn === "function" ? fn : null;
+    }
+
     ipc.handle("si:call", (e, type, ...args) => {
-        if (!isAuthorizedSender(e, authorizedUiUrl)) {
+        if (!isAuthorizedSender(e, authorizedUiUrl, authorizedWebContentsGetter)) {
             signale.warn("Blocked unauthorized IPC call on si:call");
             return Promise.reject(new Error("Unauthorized IPC sender"));
         }
@@ -170,6 +175,7 @@ if (cluster.isPrimary) {
     module.exports = {
         callSi,
         setAuthorizedUrl,
+        setAuthorizedWebContentsGetter,
         shutdownWorkers
     };
 } else if (cluster.isWorker) {
