@@ -22,6 +22,7 @@ const {
     isAuthorizedSender,
     stripDangerousKeys,
     sanitizeSettingsForRenderer,
+    detectSettingsConflicts,
     mergeSettingsPreservingSecrets,
     sanitizeThemeForRenderer,
     resolveThemePalette,
@@ -495,11 +496,29 @@ function registerMainIpc(ctx) {
         return sanitizeSettingsForRenderer(raw);
     });
 
-    handleSecure("config:saveSettings", (e, patch) => {
+    handleSecure("config:saveSettings", (e, patch, saveOpts) => {
         if (!patch || typeof patch !== "object") {
             return { ok: false, error: "Invalid settings payload." };
         }
         const existing = refreshSettingsFromDiskIfChanged(false);
+        if (
+            saveOpts &&
+            typeof saveOpts === "object" &&
+            saveOpts.force !== true &&
+            saveOpts.baseValues &&
+            typeof saveOpts.baseValues === "object"
+        ) {
+            const conflictingKeys = detectSettingsConflicts(existing, patch, saveOpts.baseValues);
+            if (conflictingKeys.length > 0) {
+                return {
+                    ok: false,
+                    conflict: true,
+                    conflictingKeys,
+                    latestSettings: sanitizeSettingsForRenderer(existing),
+                    error: `Settings changed in another instance: ${conflictingKeys.join(", ")}`
+                };
+            }
+        }
         const merged = mergeSettingsPreservingSecrets(existing, patch);
         atomicWriteFileSync(settingsFile, JSON.stringify(merged, "", 4), {
             encoding: "utf-8",

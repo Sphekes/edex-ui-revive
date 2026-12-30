@@ -39,7 +39,7 @@ const edexApi = Object.freeze({
     }),
     config: Object.freeze({
         getSettings: () => ipcRenderer.invoke("config:getSettings"),
-        saveSettings: patch => ipcRenderer.invoke("config:saveSettings", patch),
+        saveSettings: (patch, opts) => ipcRenderer.invoke("config:saveSettings", patch, opts),
         onSettingsChanged: cb => subscribe("config:settings-changed", cb),
         getShortcuts: () => ipcRenderer.invoke("config:getShortcuts"),
         getLastWindowState: () => ipcRenderer.invoke("config:getLastWindowState"),

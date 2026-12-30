@@ -749,6 +749,150 @@ function sanitizeSettingsForRenderer(raw) {
     return copy;
 }
 
+const SETTING_BOOL_DEFAULTS = Object.freeze({
+    termLigatures: true,
+    allowWindowed: true,
+    fsAutoCd: true,
+    checkForUpdates: false,
+    offlineMode: false,
+    audio: false,
+    disableFeedbackAudio: false,
+    nointro: false,
+    nocursor: false,
+    excludeThreadsFromToplist: false,
+    hideDotfiles: false,
+    fsListView: false,
+    experimentalGlobeFeatures: false,
+    experimentalFeatures: false
+});
+
+function canonicalizeForCompare(val) {
+    if (Array.isArray(val)) return val.map(canonicalizeForCompare);
+    if (val && typeof val === "object") {
+        const clean = stripDangerousKeys(val);
+        const sorted = {};
+        for (const k of Object.keys(clean).sort()) {
+            sorted[k] = canonicalizeForCompare(clean[k]);
+        }
+        return sorted;
+    }
+    return val;
+}
+
+function normalizeSettingField(key, val) {
+    if (key === "shellArgs") {
+        return Array.isArray(val) ? val.join(" ") : (val === undefined || val === null ? "" : String(val));
+    }
+    if (key === "env") {
+        if (val && typeof val === "object" && !Array.isArray(val)) return stripDangerousKeys(val);
+        if (typeof val === "string") {
+            const trimmed = val.trim();
+            if (trimmed.startsWith("{")) {
+                try {
+                    const parsed = JSON.parse(trimmed);
+                    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+                        return stripDangerousKeys(parsed);
+                    }
+                } catch {}
+            }
+            return trimmed;
+        }
+        return "";
+    }
+    if (Object.prototype.hasOwnProperty.call(SETTING_BOOL_DEFAULTS, key)) {
+        if (typeof val === "boolean") return val;
+        if (val === undefined || val === null) return SETTING_BOOL_DEFAULTS[key];
+        return val === "true" || val === true;
+    }
+    if (key === "keepGeometry") {
+        if (val === undefined || val === null) return undefined;
+        if (typeof val === "boolean") return val;
+        return val === "true" || val === true;
+    }
+    if (key === "clockHours") {
+        return Number(val) === 12 ? 12 : 24;
+    }
+    if (key === "audioVolume") {
+        if (val === undefined || val === null || val === "") return 1;
+        const n = Number(val);
+        return Number.isFinite(n) ? n : 1;
+    }
+    if (key === "port") {
+        if (val === undefined || val === null || val === "") return 3000;
+        const n = Number(val);
+        return Number.isFinite(n) ? n : 3000;
+    }
+    if (key === "termFontSize") {
+        if (val === undefined || val === null || val === "") return 15;
+        const n = Number(val);
+        return Number.isFinite(n) ? n : 15;
+    }
+    if (key === "monitor") {
+        if (val === undefined || val === null || val === "") return undefined;
+        const n = Number(val);
+        return Number.isFinite(n) ? n : undefined;
+    }
+    if (key === "pingAddr") return (typeof val === "string" && val.length > 0) ? val : "1.1.1.1";
+    if (key === "keyboard") return (typeof val === "string" && val.length > 0) ? val : "en-US";
+    if (key === "theme") return (typeof val === "string" && val.length > 0) ? val : "tron";
+    if (key === "maxmindAccountId" || key === "termFontFamily" || key === "geoipDbPath" || key === "iface") {
+        return typeof val === "string" ? val.trim() : "";
+    }
+    return (val === undefined || val === null) ? "" : val;
+}
+
+function settingsValuesEqual(a, b) {
+    if (a === b) return true;
+    if (typeof a === "number" && typeof b === "number") {
+        return Number.isFinite(a) && Number.isFinite(b) && a === b;
+    }
+    if (a && b && typeof a === "object" && typeof b === "object") {
+        return JSON.stringify(canonicalizeForCompare(a)) === JSON.stringify(canonicalizeForCompare(b));
+    }
+    return false;
+}
+
+function detectSettingsConflicts(existing, patch, baseValues) {
+    const cur = stripDangerousKeys(existing);
+    const incoming = stripDangerousKeys(patch);
+    const base = stripDangerousKeys(baseValues);
+    const conflicts = [];
+    const addConflict = key => {
+        if (!conflicts.includes(key)) conflicts.push(key);
+    };
+
+    const touchesSecret = (
+        Object.prototype.hasOwnProperty.call(incoming, "maxmindLicenseKey") ||
+        Object.prototype.hasOwnProperty.call(incoming, "clearMaxmindLicenseKey")
+    );
+    if (touchesSecret && Object.prototype.hasOwnProperty.call(base, "hasMaxmindLicenseKey")) {
+        const curHasKey = typeof cur.maxmindLicenseKey === "string" && cur.maxmindLicenseKey.trim().length > 0;
+        if (curHasKey !== Boolean(base.hasMaxmindLicenseKey)) {
+            addConflict("maxmindLicenseKey");
+        }
+    }
+
+    const skipKeys = new Set([
+        "maxmindLicenseKey",
+        "clearMaxmindLicenseKey",
+        "hasMaxmindLicenseKey",
+        "trustedExternalAssets",
+        "nointroOverride",
+        "nocursorOverride"
+    ]);
+    for (const key of Object.keys(incoming)) {
+        if (skipKeys.has(key)) continue;
+        if (!Object.prototype.hasOwnProperty.call(base, key)) continue;
+        const curVal = normalizeSettingField(key, cur[key]);
+        const baseVal = normalizeSettingField(key, base[key]);
+        const nextVal = normalizeSettingField(key, incoming[key]);
+        if (!settingsValuesEqual(curVal, baseVal) && !settingsValuesEqual(curVal, nextVal)) {
+            addConflict(key);
+        }
+    }
+    return conflicts;
+}
+
 function mergeSettingsPreservingSecrets(existing, patch, opts = {}) {
     const base = stripDangerousKeys(existing);
     const incoming = stripDangerousKeys(patch);
@@ -932,6 +1076,8 @@ module.exports = {
     sanitizeThemeForRenderer,
     parseShellArgs,
     sanitizeSettingsForRenderer,
+    settingsValuesEqual,
+    detectSettingsConflicts,
     mergeSettingsPreservingSecrets,
     parseColorFilterSteps,
     resolveThemePalette,

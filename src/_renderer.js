@@ -150,6 +150,9 @@ if (window.edex.config && typeof window.edex.config.onSettingsChanged === "funct
         if (window.mods && window.mods.netstat && typeof window.mods.netstat.onPolicyChange === "function") {
             window.mods.netstat.onPolicyChange();
         }
+        if (typeof window._syncOpenSettingsEditor === "function") {
+            window._syncOpenSettingsEditor(nextSettings);
+        }
     });
 }
 document.addEventListener("visibilitychange", () => {
@@ -1264,6 +1267,7 @@ window.openSettings = async () => {
                     </tr>
                 </table>
                 <h6 id="settingsEditorStatus">Loaded values from memory</h6>
+                <div id="settingsEditorConflictBar" style="margin-top:6px;display:flex;gap:8px;"></div>
                 <br>`,
         buttons: [
             {
@@ -1278,70 +1282,376 @@ window.openSettings = async () => {
             { label: "Restart eDEX", onClick: () => window.edex.app.relaunch() }
         ]
     }, () => {
+        window._settingsEditorState = null;
         if (window.keyboard) window.keyboard.attach(kbLock);
         window._restoreInputAfterModalClose();
     });
+
+    const initValues = {};
+    for (const spec of SETTINGS_FORM_FIELDS) {
+        initValues[spec.key] = _readSettingsFormField(spec);
+    }
+    window._settingsEditorState = {
+        initialValues: initValues,
+        initialHasMaxmindKey: hasKey,
+        dirtyFields: new Set(),
+        detectedIfaceNames,
+        pendingExternalChanges: new Set(),
+        isWayland
+    };
+
+    const editorTable = document.getElementById("settingsEditor");
+    if (editorTable) {
+        const markDirtyFromEvent = ev => {
+            const state = window._settingsEditorState;
+            const t = ev && ev.target;
+            if (!state || !t || typeof t.id !== "string") return;
+            if (t.id === "settingsEditor-maxmindLicenseKey" || t.id === "settingsEditor-clearMaxmindLicenseKey") {
+                return;
+            }
+            const spec = SETTINGS_FORM_FIELDS.find(s => s.id === t.id);
+            if (!spec) return;
+            const cur = _readSettingsFormField(spec);
+            if (_settingsFormValuesEqual(cur, state.initialValues[spec.key])) {
+                state.dirtyFields.delete(spec.key);
+            } else {
+                state.dirtyFields.add(spec.key);
+            }
+        };
+        editorTable.addEventListener("input", markDirtyFromEvent, true);
+        editorTable.addEventListener("change", markDirtyFromEvent, true);
+    }
 };
 
-window.writeSettingsFile = async () => {
-    const rawEnvVal = document.getElementById("settingsEditor-env").value.trim();
-    let parsedEnv = rawEnvVal;
-    if (rawEnvVal.startsWith("{")) {
-        try {
-            parsedEnv = JSON.parse(rawEnvVal);
-        } catch {}
+const SETTINGS_FORM_FIELDS = [
+    { key: "shell", id: "settingsEditor-shell", type: "string" },
+    { key: "shellArgs", id: "settingsEditor-shellArgs", type: "string" },
+    { key: "cwd", id: "settingsEditor-cwd", type: "string" },
+    { key: "env", id: "settingsEditor-env", type: "env" },
+    { key: "username", id: "settingsEditor-username", type: "string" },
+    { key: "keyboard", id: "settingsEditor-keyboard", type: "string", defaultVal: "en-US" },
+    { key: "theme", id: "settingsEditor-theme", type: "string", defaultVal: "tron" },
+    { key: "termFontSize", id: "settingsEditor-termFontSize", type: "number", defaultVal: 15 },
+    { key: "termFontFamily", id: "settingsEditor-termFontFamily", type: "trimmedString" },
+    { key: "termLigatures", id: "settingsEditor-termLigatures", type: "boolean", defaultVal: true },
+    { key: "checkForUpdates", id: "settingsEditor-checkForUpdates", type: "boolean", defaultVal: false },
+    { key: "audio", id: "settingsEditor-audio", type: "boolean", defaultVal: false },
+    { key: "audioVolume", id: "settingsEditor-audioVolume", type: "number", defaultVal: 1 },
+    { key: "disableFeedbackAudio", id: "settingsEditor-disableFeedbackAudio", type: "boolean", defaultVal: false },
+    { key: "port", id: "settingsEditor-port", type: "number", defaultVal: 3000 },
+    { key: "pingAddr", id: "settingsEditor-pingAddr", type: "string", defaultVal: "1.1.1.1" },
+    { key: "offlineMode", id: "settingsEditor-offlineMode", type: "boolean", defaultVal: false },
+    { key: "maxmindAccountId", id: "settingsEditor-maxmindAccountId", type: "trimmedString" },
+    { key: "geoipDbPath", id: "settingsEditor-geoipDbPath", type: "trimmedString" },
+    { key: "clockHours", id: "settingsEditor-clockHours", type: "number", defaultVal: 24 },
+    { key: "monitor", id: "settingsEditor-monitor", type: "monitor" },
+    { key: "nointro", id: "settingsEditor-nointro", type: "boolean", defaultVal: false },
+    { key: "nocursor", id: "settingsEditor-nocursor", type: "boolean", defaultVal: false },
+    { key: "iface", id: "settingsEditor-iface", type: "iface" },
+    { key: "allowWindowed", id: "settingsEditor-allowWindowed", type: "boolean", defaultVal: true },
+    { key: "keepGeometry", id: "settingsEditor-keepGeometry", type: "boolean" },
+    { key: "excludeThreadsFromToplist", id: "settingsEditor-excludeThreadsFromToplist", type: "boolean", defaultVal: false },
+    { key: "hideDotfiles", id: "settingsEditor-hideDotfiles", type: "boolean", defaultVal: false },
+    { key: "fsListView", id: "settingsEditor-fsListView", type: "boolean", defaultVal: false },
+    { key: "fsAutoCd", id: "settingsEditor-fsAutoCd", type: "boolean", defaultVal: true },
+    { key: "experimentalGlobeFeatures", id: "settingsEditor-experimentalGlobeFeatures", type: "boolean", defaultVal: false },
+    { key: "experimentalFeatures", id: "settingsEditor-experimentalFeatures", type: "boolean", defaultVal: false }
+];
+
+function _canonicalizeSettingForCompare(val) {
+    if (Array.isArray(val)) return val.map(_canonicalizeSettingForCompare);
+    if (val && typeof val === "object") {
+        const sorted = {};
+        for (const k of Object.keys(val).sort()) {
+            sorted[k] = _canonicalizeSettingForCompare(val[k]);
+        }
+        return sorted;
+    }
+    return val;
+}
+
+function _settingsFormValuesEqual(a, b) {
+    if (a === b) return true;
+    if (typeof a === "number" && typeof b === "number") {
+        return Number.isFinite(a) && Number.isFinite(b) && a === b;
+    }
+    if (a && b && typeof a === "object" && typeof b === "object") {
+        return JSON.stringify(_canonicalizeSettingForCompare(a)) === JSON.stringify(_canonicalizeSettingForCompare(b));
+    }
+    return false;
+}
+
+function _readSettingsFormField(spec) {
+    const el = document.getElementById(spec.id);
+    if (!el) return spec.type === "monitor" ? undefined : (spec.defaultVal ?? "");
+    if (spec.type === "boolean") return el.value === "true";
+    if (spec.type === "number") {
+        if (el.value === "") return spec.defaultVal;
+        const n = Number(el.value);
+        return Number.isFinite(n) ? n : spec.defaultVal;
+    }
+    if (spec.type === "monitor") {
+        if (el.value === "") return undefined;
+        const n = Number(el.value);
+        return Number.isFinite(n) ? n : undefined;
+    }
+    if (spec.type === "trimmedString" || spec.type === "iface") {
+        return String(el.value || "").trim();
+    }
+    if (spec.type === "env") {
+        const raw = String(el.value || "").trim();
+        if (raw.startsWith("{")) {
+            try {
+                const parsed = JSON.parse(raw);
+                if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) return parsed;
+            } catch {}
+        }
+        return raw;
+    }
+    return String(el.value ?? "");
+}
+
+function _normalizeIncomingSettingField(spec, settings, isWayland) {
+    const raw = settings ? settings[spec.key] : undefined;
+    if (spec.key === "keepGeometry") {
+        return isWayland ? (raw === true) : (raw !== false);
+    }
+    if (spec.key === "shellArgs") {
+        return Array.isArray(raw) ? raw.join(" ") : String(raw || "");
+    }
+    if (spec.type === "boolean") {
+        if (typeof raw === "boolean") return raw;
+        return Boolean(spec.defaultVal);
+    }
+    if (spec.type === "number") {
+        if (spec.key === "clockHours") return Number(raw) === 12 ? 12 : 24;
+        if (raw === undefined || raw === null || raw === "") return spec.defaultVal;
+        const n = Number(raw);
+        return Number.isFinite(n) ? n : spec.defaultVal;
+    }
+    if (spec.type === "monitor") {
+        if (raw === undefined || raw === null || raw === "") return undefined;
+        const n = Number(raw);
+        return Number.isFinite(n) ? n : undefined;
+    }
+    if (spec.type === "env") {
+        if (raw && typeof raw === "object" && !Array.isArray(raw)) return raw;
+        return String(raw || "");
+    }
+    if (spec.type === "trimmedString" || spec.type === "iface") {
+        return typeof raw === "string" ? raw.trim() : "";
+    }
+    return (typeof raw === "string" && raw.length > 0) ? raw : (spec.defaultVal ?? "");
+}
+
+function _writeSettingsFormField(spec, val, detectedIfaceNames) {
+    const el = document.getElementById(spec.id);
+    if (!el) return;
+    if (spec.type === "env") {
+        el.value = (val && typeof val === "object") ? JSON.stringify(val) : String(val || "");
+        return;
+    }
+    const strVal = (val === undefined || val === null) ? "" : String(val);
+    if (el.tagName === "SELECT") {
+        const exists = Array.from(el.options).some(opt => opt.value === strVal);
+        if (!exists && (spec.type !== "monitor" || strVal !== "")) {
+            const opt = document.createElement("option");
+            opt.value = strVal;
+            if (spec.type === "iface" && strVal !== "" && (!Array.isArray(detectedIfaceNames) || !detectedIfaceNames.includes(strVal))) {
+                opt.textContent = `${strVal} (unavailable)`;
+            } else {
+                opt.textContent = strVal === "" && spec.type === "iface" ? "(Auto)" : strVal;
+            }
+            el.appendChild(opt);
+        }
+        el.value = strVal;
+    } else {
+        el.value = strVal;
+    }
+}
+
+function _syncMaxmindKeyControls(hasKey) {
+    const keyInputEl = document.getElementById("settingsEditor-maxmindLicenseKey");
+    if (!keyInputEl) return;
+    keyInputEl.placeholder = hasKey
+        ? "Configured (leave blank to keep, or enter new key)"
+        : "Optional (stored locally only, 0600)";
+    const td = keyInputEl.parentElement;
+    if (!td) return;
+    const existingLabel = td.querySelector("label");
+    if (hasKey && !existingLabel) {
+        const label = document.createElement("label");
+        label.style.display = "block";
+        label.style.marginTop = "4px";
+        label.style.fontSize = "0.85em";
+        label.style.cursor = "pointer";
+        const cb = document.createElement("input");
+        cb.type = "checkbox";
+        cb.id = "settingsEditor-clearMaxmindLicenseKey";
+        label.appendChild(cb);
+        label.appendChild(document.createTextNode(" Clear saved key"));
+        td.appendChild(label);
+    } else if (!hasKey && existingLabel) {
+        existingLabel.remove();
+    }
+}
+
+function _clearSettingsConflictBar() {
+    const bar = document.getElementById("settingsEditorConflictBar");
+    if (bar) bar.innerHTML = "";
+}
+
+function _renderSettingsConflictBar(conflictingKeys, latestSettings) {
+    const bar = document.getElementById("settingsEditorConflictBar");
+    if (!bar) return;
+    bar.innerHTML = "";
+    const reloadBtn = document.createElement("button");
+    reloadBtn.type = "button";
+    reloadBtn.textContent = "Reload Latest";
+    reloadBtn.addEventListener("click", () => {
+        const state = window._settingsEditorState;
+        if (state && Array.isArray(conflictingKeys)) {
+            conflictingKeys.forEach(k => {
+                state.dirtyFields.delete(k);
+                state.pendingExternalChanges.delete(k);
+            });
+            const keyInputEl = document.getElementById("settingsEditor-maxmindLicenseKey");
+            const clearKeyEl = document.getElementById("settingsEditor-clearMaxmindLicenseKey");
+            if (conflictingKeys.includes("maxmindLicenseKey")) {
+                if (keyInputEl) keyInputEl.value = "";
+                if (clearKeyEl) clearKeyEl.checked = false;
+            }
+        }
+        window._syncOpenSettingsEditor(latestSettings, { forceReloadKeys: new Set(conflictingKeys || []) });
+        _clearSettingsConflictBar();
+        const statusEl = document.getElementById("settingsEditorStatus");
+        if (statusEl) {
+            statusEl.textContent = "Reloaded latest values from settings.json.";
+        }
+    });
+
+    const overwriteBtn = document.createElement("button");
+    overwriteBtn.type = "button";
+    overwriteBtn.textContent = "Overwrite Conflicts";
+    overwriteBtn.addEventListener("click", () => {
+        window.writeSettingsFile({ force: true });
+    });
+
+    bar.appendChild(reloadBtn);
+    bar.appendChild(overwriteBtn);
+}
+
+window._syncOpenSettingsEditor = (nextSettings, opts = {}) => {
+    const state = window._settingsEditorState;
+    if (!state || !nextSettings || typeof nextSettings !== "object") return;
+    if (!document.getElementById("settingsEditor")) return;
+
+    const preserveKeys = opts.preserveKeys instanceof Set ? opts.preserveKeys : null;
+    const forceReloadKeys = opts.forceReloadKeys instanceof Set ? opts.forceReloadKeys : null;
+
+    for (const spec of SETTINGS_FORM_FIELDS) {
+        if (preserveKeys && preserveKeys.has(spec.key)) continue;
+        const curVal = _readSettingsFormField(spec);
+        const initVal = state.initialValues[spec.key];
+        const isDirty = !forceReloadKeys?.has(spec.key) && (
+            state.dirtyFields.has(spec.key) ||
+            !_settingsFormValuesEqual(curVal, initVal)
+        );
+        const incomingVal = _normalizeIncomingSettingField(spec, nextSettings, state.isWayland);
+        if (!isDirty) {
+            _writeSettingsFormField(spec, incomingVal, state.detectedIfaceNames);
+            state.initialValues[spec.key] = _readSettingsFormField(spec);
+            state.pendingExternalChanges.delete(spec.key);
+        } else if (!_settingsFormValuesEqual(incomingVal, initVal)) {
+            state.pendingExternalChanges.add(spec.key);
+        }
+    }
+
+    const keyInputEl = document.getElementById("settingsEditor-maxmindLicenseKey");
+    const clearKeyEl = document.getElementById("settingsEditor-clearMaxmindLicenseKey");
+    const keyDirty = !forceReloadKeys?.has("maxmindLicenseKey") && (
+        Boolean(keyInputEl && keyInputEl.value.trim().length > 0) ||
+        Boolean(clearKeyEl && clearKeyEl.checked)
+    );
+    const nextHasKey = Boolean(nextSettings.hasMaxmindLicenseKey);
+    if (!keyDirty && (!preserveKeys || !preserveKeys.has("maxmindLicenseKey"))) {
+        _syncMaxmindKeyControls(nextHasKey);
+        state.initialHasMaxmindKey = nextHasKey;
+        state.pendingExternalChanges.delete("maxmindLicenseKey");
+    } else if (nextHasKey !== state.initialHasMaxmindKey) {
+        state.pendingExternalChanges.add("maxmindLicenseKey");
+    }
+
+    if (!opts.silent && state.pendingExternalChanges.size > 0) {
+        const statusEl = document.getElementById("settingsEditorStatus");
+        if (statusEl) {
+            statusEl.textContent = "Updated untouched fields from another instance. Pending external changes on: " + Array.from(state.pendingExternalChanges).join(", ");
+        }
+    }
+};
+
+window.writeSettingsFile = async (opts = {}) => {
+    const state = window._settingsEditorState;
+    const statusEl = document.getElementById("settingsEditorStatus");
+    if (!state || !document.getElementById("settingsEditor")) {
+        return { ok: false, error: "Settings editor is not open." };
+    }
+
+    const patch = {};
+    const baseValues = {};
+    for (const spec of SETTINGS_FORM_FIELDS) {
+        const curVal = _readSettingsFormField(spec);
+        const initVal = state.initialValues[spec.key];
+        if (!_settingsFormValuesEqual(curVal, initVal)) {
+            patch[spec.key] = curVal;
+            baseValues[spec.key] = initVal;
+        }
     }
 
     const clearKeyEl = document.getElementById("settingsEditor-clearMaxmindLicenseKey");
     const keyInputEl = document.getElementById("settingsEditor-maxmindLicenseKey");
-    const monitorVal = document.getElementById("settingsEditor-monitor").value;
-
-    const patch = {
-        shell: document.getElementById("settingsEditor-shell").value,
-        shellArgs: document.getElementById("settingsEditor-shellArgs").value,
-        cwd: document.getElementById("settingsEditor-cwd").value,
-        env: parsedEnv,
-        username: document.getElementById("settingsEditor-username").value,
-        keyboard: document.getElementById("settingsEditor-keyboard").value,
-        theme: document.getElementById("settingsEditor-theme").value,
-        termFontSize: Number(document.getElementById("settingsEditor-termFontSize").value),
-        termFontFamily: document.getElementById("settingsEditor-termFontFamily").value.trim(),
-        termLigatures: (document.getElementById("settingsEditor-termLigatures").value === "true"),
-        checkForUpdates: (document.getElementById("settingsEditor-checkForUpdates").value === "true"),
-        audio: (document.getElementById("settingsEditor-audio").value === "true"),
-        audioVolume: Number(document.getElementById("settingsEditor-audioVolume").value),
-        disableFeedbackAudio: (document.getElementById("settingsEditor-disableFeedbackAudio").value === "true"),
-        pingAddr: document.getElementById("settingsEditor-pingAddr").value,
-        offlineMode: (document.getElementById("settingsEditor-offlineMode").value === "true"),
-        maxmindAccountId: document.getElementById("settingsEditor-maxmindAccountId").value.trim(),
-        maxmindLicenseKey: keyInputEl ? keyInputEl.value.trim() : "",
-        clearMaxmindLicenseKey: Boolean(clearKeyEl && clearKeyEl.checked),
-        geoipDbPath: document.getElementById("settingsEditor-geoipDbPath").value.trim(),
-        clockHours: Number(document.getElementById("settingsEditor-clockHours").value),
-        port: Number(document.getElementById("settingsEditor-port").value),
-        nointro: (document.getElementById("settingsEditor-nointro").value === "true"),
-        nocursor: (document.getElementById("settingsEditor-nocursor").value === "true"),
-        iface: document.getElementById("settingsEditor-iface").value,
-        allowWindowed: (document.getElementById("settingsEditor-allowWindowed").value === "true"),
-        forceFullscreen: window.settings.forceFullscreen,
-        keepGeometry: (document.getElementById("settingsEditor-keepGeometry").value === "true"),
-        excludeThreadsFromToplist: (document.getElementById("settingsEditor-excludeThreadsFromToplist").value === "true"),
-        hideDotfiles: (document.getElementById("settingsEditor-hideDotfiles").value === "true"),
-        fsListView: (document.getElementById("settingsEditor-fsListView").value === "true"),
-        fsAutoCd: (document.getElementById("settingsEditor-fsAutoCd").value === "true"),
-        experimentalGlobeFeatures: (document.getElementById("settingsEditor-experimentalGlobeFeatures").value === "true"),
-        experimentalFeatures: (document.getElementById("settingsEditor-experimentalFeatures").value === "true")
-    };
-    if (monitorVal !== "" && Number.isFinite(Number(monitorVal))) {
-        patch.monitor = Number(monitorVal);
+    const keyVal = keyInputEl ? keyInputEl.value.trim() : "";
+    const clearChecked = Boolean(clearKeyEl && clearKeyEl.checked);
+    if (keyVal.length > 0) {
+        patch.maxmindLicenseKey = keyVal;
+        baseValues.hasMaxmindLicenseKey = state.initialHasMaxmindKey;
+    } else if (clearChecked) {
+        patch.clearMaxmindLicenseKey = true;
+        baseValues.hasMaxmindLicenseKey = state.initialHasMaxmindKey;
     }
 
-    const res = await window.edex.config.saveSettings(patch).catch(err => ({
+    if (Object.keys(patch).length === 0) {
+        _clearSettingsConflictBar();
+        if (statusEl) statusEl.textContent = "No modified settings to save.";
+        return { ok: true, unchanged: true };
+    }
+
+    const saveOpts = opts.force === true ? { force: true } : { baseValues };
+    const res = await window.edex.config.saveSettings(patch, saveOpts).catch(err => ({
         ok: false,
         error: err && err.message ? err.message : String(err)
     }));
 
-    const statusEl = document.getElementById("settingsEditorStatus");
+    if (res && res.conflict && Array.isArray(res.conflictingKeys)) {
+        if (res.latestSettings && typeof res.latestSettings === "object") {
+            const nointroOverride = window.settings.nointroOverride;
+            const nocursorOverride = window.settings.nocursorOverride;
+            window.settings = Object.assign({}, res.latestSettings, { nointroOverride, nocursorOverride });
+            if (window.mods && window.mods.netstat && typeof window.mods.netstat.onPolicyChange === "function") {
+                window.mods.netstat.onPolicyChange();
+            }
+            window._syncOpenSettingsEditor(res.latestSettings, {
+                preserveKeys: new Set(res.conflictingKeys),
+                silent: true
+            });
+        }
+        if (statusEl) {
+            statusEl.textContent = `Conflict detected on: ${res.conflictingKeys.join(", ")}. Reload latest or overwrite conflicts.`;
+        }
+        _renderSettingsConflictBar(res.conflictingKeys, res.latestSettings || window.settings);
+        return res;
+    }
+
     if (res && res.ok && res.settings) {
         const nointroOverride = window.settings.nointroOverride;
         const nocursorOverride = window.settings.nocursorOverride;
@@ -1349,19 +1659,25 @@ window.writeSettingsFile = async () => {
         if (window.mods && window.mods.netstat && typeof window.mods.netstat.onPolicyChange === "function") {
             window.mods.netstat.onPolicyChange();
         }
-        if (keyInputEl) {
-            keyInputEl.value = "";
-            keyInputEl.placeholder = window.settings.hasMaxmindLicenseKey
-                ? "Configured (leave blank to keep, or enter new key)"
-                : "Optional (stored locally only, 0600)";
-        }
+        state.dirtyFields.clear();
+        state.pendingExternalChanges.clear();
+        _clearSettingsConflictBar();
+        if (keyInputEl) keyInputEl.value = "";
         if (clearKeyEl) clearKeyEl.checked = false;
+        state.initialHasMaxmindKey = Boolean(res.settings.hasMaxmindLicenseKey);
+        _syncMaxmindKeyControls(state.initialHasMaxmindKey);
+        for (const spec of SETTINGS_FORM_FIELDS) {
+            const incomingVal = _normalizeIncomingSettingField(spec, res.settings, state.isWayland);
+            _writeSettingsFormField(spec, incomingVal, state.detectedIfaceNames);
+            state.initialValues[spec.key] = _readSettingsFormField(spec);
+        }
         if (statusEl) {
             statusEl.textContent = "New values written to settings.json file at " + new Date().toTimeString();
         }
     } else if (statusEl) {
         statusEl.textContent = "Failed to save settings: " + ((res && res.error) || "Unknown error");
     }
+    return res;
 };
 
 window.toggleFullScreen = () => {
