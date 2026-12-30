@@ -2,18 +2,23 @@ class Sysinfo {
     constructor(parentId) {
         if (!parentId) throw "Missing parameters";
 
+        const rawPlatform = (window.edexBootstrap && window.edexBootstrap.platform)
+            || (typeof process !== "undefined" && process.platform)
+            || "linux";
+
         // See #255
-        let os;
-        switch (require("os").platform()) {
+        let osLabel;
+        switch (rawPlatform) {
             case "darwin":
-                os = "macOS";
+                osLabel = "macOS";
                 break;
             case "win32":
-                os = "win";
+                osLabel = "win";
                 break;
             default:
-                os = require("os").platform();
+                osLabel = rawPlatform;
         }
+        const safeOsLabel = window._escapeHtml ? window._escapeHtml(String(osLabel)) : String(osLabel);
 
         // Create DOM
         this.parent = document.getElementById(parentId);
@@ -28,7 +33,7 @@ class Sysinfo {
             </div>
             <div>
                 <h1>TYPE</h1>
-                <h2>${os}</h2>
+                <h2>${safeOsLabel}</h2>
             </div>
             <div>
                 <h1>POWER</h1>
@@ -57,93 +62,57 @@ class Sysinfo {
         }
     }
     updateDate() {
-        let time = new Date();
+        const time = new Date();
+        document.querySelector("#mod_sysinfo > div:first-child > h1").textContent = String(time.getFullYear());
 
-        document.querySelector("#mod_sysinfo > div:first-child > h1").innerHTML = time.getFullYear();
+        const months = ["JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"];
+        const month = months[time.getMonth()] || "JAN";
+        document.querySelector("#mod_sysinfo > div:first-child > h2").textContent = `${month} ${time.getDate()}`;
 
-        let month = time.getMonth();
-        switch(month) {
-            case 0:
-                month = "JAN";
-                break;
-            case 1:
-                month = "FEB";
-                break;
-            case 2:
-                month = "MAR";
-                break;
-            case 3:
-                month = "APR";
-                break;
-            case 4:
-                month = "MAY";
-                break;
-            case 5:
-                month = "JUN";
-                break;
-            case 6:
-                month = "JUL";
-                break;
-            case 7:
-                month = "AUG";
-                break;
-            case 8:
-                month = "SEP";
-                break;
-            case 9:
-                month = "OCT";
-                break;
-            case 10:
-                month = "NOV";
-                break;
-            case 11:
-                month = "DEC";
-                break;
-        }
-        document.querySelector("#mod_sysinfo > div:first-child > h2").innerHTML = month+" "+time.getDate();
-
-        let timeToNewDay = ((23 - time.getHours()) * 3600000) + ((59 - time.getMinutes()) * 60000);
+        const timeToNewDay = ((23 - time.getHours()) * 3600000) + ((59 - time.getMinutes()) * 60000);
         setTimeout(() => {
             this.updateDate();
         }, timeToNewDay);
     }
     updateUptime() {
-        let uptime = {
-            raw: Math.floor(require("os").uptime()),
-            days: 0,
-            hours: 0,
-            minutes: 0
-        };
+        window.edex.si.uptime().then(rawSeconds => {
+            let remaining = Math.max(0, Math.floor(Number(rawSeconds) || 0));
+            const days = Math.floor(remaining / 86400);
+            remaining -= days * 86400;
+            let hours = Math.floor(remaining / 3600);
+            remaining -= hours * 3600;
+            let minutes = Math.floor(remaining / 60);
 
-        uptime.days = Math.floor(uptime.raw/86400);
-        uptime.raw -= uptime.days*86400;
-        uptime.hours = Math.floor(uptime.raw/3600);
-        uptime.raw -= uptime.hours*3600;
-        uptime.minutes = Math.floor(uptime.raw/60);
+            if (hours.toString().length !== 2) hours = "0" + hours;
+            if (minutes.toString().length !== 2) minutes = "0" + minutes;
 
-        if (uptime.hours.toString().length !== 2) uptime.hours = "0"+uptime.hours;
-        if (uptime.minutes.toString().length !== 2) uptime.minutes = "0"+uptime.minutes;
-
-        document.querySelector("#mod_sysinfo > div:nth-child(2) > h2").innerHTML = uptime.days + '<span style="opacity:0.5;">d</span>' + uptime.hours + '<span style="opacity:0.5;">:</span>' + uptime.minutes;
+            const el = document.querySelector("#mod_sysinfo > div:nth-child(2) > h2");
+            if (el) {
+                el.innerHTML = `${days}<span style="opacity:0.5;">d</span>${hours}<span style="opacity:0.5;">:</span>${minutes}`;
+            }
+        }).catch(() => {});
     }
     updateBattery() {
         window.si.battery().then(bat => {
-            let indicator = document.querySelector("#mod_sysinfo > div:last-child > h2");
+            const indicator = document.querySelector("#mod_sysinfo > div:last-child > h2");
+            if (!indicator || !bat) return;
             if (bat.hasBattery) {
                 if (bat.isCharging) {
-                    indicator.innerHTML = "CHARGE";
+                    indicator.textContent = "CHARGE";
                 } else if (bat.acConnected) {
-                    indicator.innerHTML = "WIRED";
+                    indicator.textContent = "WIRED";
                 } else {
-                    indicator.innerHTML = bat.percent+"%";
+                    indicator.textContent = `${bat.percent}%`;
                 }
             } else {
-                indicator.innerHTML = "ON";
+                indicator.textContent = "ON";
             }
-        });
+        }).catch(() => {});
     }
 }
 
-module.exports = {
-    Sysinfo
-};
+if (typeof module !== "undefined" && module.exports) {
+    module.exports = {
+        Sysinfo
+    };
+}

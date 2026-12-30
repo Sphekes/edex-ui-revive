@@ -93,6 +93,8 @@ class RAMwatcher {
     }
 }
 
-module.exports = {
-    RAMwatcher
-};
+if (typeof module !== "undefined" && module.exports) {
+    module.exports = {
+        RAMwatcher
+    };
+}

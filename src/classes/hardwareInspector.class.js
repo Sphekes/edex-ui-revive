@@ -47,6 +47,8 @@ class HardwareInspector {
     }
 }
 
-module.exports = {
-    HardwareInspector
-};
+if (typeof module !== "undefined" && module.exports) {
+    module.exports = {
+        HardwareInspector
+    };
+}
