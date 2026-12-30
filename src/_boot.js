@@ -1,5 +1,5 @@
 const signale = require("signale");
-const {app, BrowserWindow, dialog, shell} = require("electron");
+const {app, BrowserWindow, clipboard, dialog, shell} = require("electron");
 
 process.on("uncaughtException", e => {
     signale.fatal(e);
@@ -151,6 +151,17 @@ ipc.on("settings:updated", (e, updated) => {
 
 ipc.on("log", (e, type, content) => {
     signale[type](content);
+});
+
+ipc.handle("clipboard:readText", async () => {
+    const text = await clipboard.readText();
+    return typeof text === "string" ? text : "";
+});
+
+ipc.handle("clipboard:writeText", async (e, text) => {
+    if (typeof text !== "string") return false;
+    await clipboard.writeText(text);
+    return true;
 });
 
 var win, tty, extraTtys;

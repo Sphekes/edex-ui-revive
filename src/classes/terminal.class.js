@@ -331,12 +331,23 @@ class Terminal {
             this.clipboard = {
                 copy: () => {
                     if (!this.term.hasSelection()) return false;
-                    document.execCommand("copy");
+                    const selection = this.term.getSelection();
+                    if (!selection) return false;
+                    this.Ipc.invoke("clipboard:writeText", selection).catch(err => {
+                        console.warn("Clipboard write failed:", err);
+                    });
                     this.term.clearSelection();
                     this.clipboard.didCopy = true;
+                    return true;
                 },
                 paste: () => {
-                    this.write(electron.clipboard.readText());
+                    this.Ipc.invoke("clipboard:readText").then(text => {
+                        if (typeof text === "string" && text.length > 0) {
+                            this.write(text);
+                        }
+                    }).catch(err => {
+                        console.warn("Clipboard read failed:", err);
+                    });
                     this.clipboard.didCopy = false;
                 },
                 didCopy: false
