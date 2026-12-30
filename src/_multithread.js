@@ -136,17 +136,6 @@ if (cluster.isPrimary) {
 
     ipc.handle("si:call", (e, type, ...args) => callSi(type, args));
 
-    // Legacy transition bridge (removed in M3-D)
-    ipc.on("systeminformation-call", (e, type, id, ...args) => {
-        callSi(type, args).then(res => {
-            if (e.sender && !e.sender.isDestroyed()) {
-                e.sender.send("systeminformation-reply-" + id, res);
-            }
-        }).catch(err => {
-            signale.warn(`systeminformation.${String(type)} failed:`, err.message || err);
-        });
-    });
-
     function shutdownWorkers() {
         if (shuttingDown) return;
         shuttingDown = true;

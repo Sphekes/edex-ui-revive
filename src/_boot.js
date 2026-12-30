@@ -4,6 +4,9 @@ const {app, BrowserWindow, clipboard, dialog, shell} = require("electron");
 process.on("uncaughtException", e => {
     signale.fatal(e);
     dialog.showErrorBox("eDEX-UI crashed", e.message || "Cannot retrieve error message.");
+    if (multithread && typeof multithread.shutdownWorkers === "function") {
+        multithread.shutdownWorkers();
+    }
     if (tty) {
         tty.close();
     }
@@ -26,7 +29,6 @@ const isPrimaryInstance = app.requestSingleInstanceLock();
 signale.time("Startup");
 
 const electron = require("electron");
-require('@electron/remote/main').initialize()
 const ipc = electron.ipcMain;
 const path = require("path");
 const os = require("os");
@@ -38,7 +40,6 @@ const {
     ALLOWED_LOG_LEVELS,
     isSafeExternalUrl,
     parseShellArgs,
-    mergeSettingsPreservingSecrets,
     atomicWriteFileSync,
     ensureStrictFileMode
 } = require("./main/security.js");
@@ -139,13 +140,6 @@ function normalizeWindowState(raw) {
 let currentSettings = null;
 let multithread = null;
 let mainIpcHandle = null;
-
-// Legacy transition bridge (removed in M3-D)
-ipc.on("settings:updated", (e, updated) => {
-    if (updated && typeof updated === "object") {
-        currentSettings = mergeSettingsPreservingSecrets(currentSettings, updated);
-    }
-});
 
 ipc.on("log", (e, type, content) => {
     const level = (typeof type === "string" && ALLOWED_LOG_LEVELS.has(type)) ? type : "info";
@@ -308,10 +302,11 @@ function createWindow(settings) {
         webPreferences: {
             devTools: true,
             preload: path.join(__dirname, "preload.js"),
-            contextIsolation: false,
+            contextIsolation: true,
+            sandbox: true,
             backgroundThrottling: true,
             webSecurity: true,
-            nodeIntegration: true,
+            nodeIntegration: false,
             nodeIntegrationInSubFrames: false,
             allowRunningInsecureContent: false,
             experimentalFeatures: settings.experimentalFeatures || false
@@ -338,8 +333,6 @@ function createWindow(settings) {
     }
 
     win = new BrowserWindow(winOpts);
-
-    require("@electron/remote/main").enable(win.webContents);
 
     const emitWinVisibility = hidden => {
         const isHidden = Boolean(hidden);
@@ -593,29 +586,6 @@ app.on('ready', async () => {
     });
 
     createWindow(settings);
-
-    // Legacy transition bridges (removed in M3-D)
-    ipc.on("ttyspawn", e => {
-        const res = spawnExtraTty();
-        if (res.ok) {
-            e.sender.send("ttyspawn-reply", "SUCCESS: " + res.sessionId);
-        } else {
-            e.sender.send("ttyspawn-reply", "ERROR: " + res.error);
-        }
-    });
-
-    ipc.on("getThemeOverride", e => {
-        e.sender.send("getThemeOverride", themeOverride);
-    });
-    ipc.on("getKbOverride", e => {
-        e.sender.send("getKbOverride", kbOverride);
-    });
-    ipc.on("setThemeOverride", (e, arg) => {
-        themeOverride = arg;
-    });
-    ipc.on("setKbOverride", (e, arg) => {
-        kbOverride = arg;
-    });
 });
 
 app.on('web-contents-created', (e, contents) => {

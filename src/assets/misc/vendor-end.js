@@ -10,10 +10,3 @@ window.__edexLibs = Object.freeze({
     ENCOM: window.ENCOM,
     matchIcon: window.matchIcon
 });
-
-if ("__edexSavedModule" in window) {
-    window.module = window.__edexSavedModule;
-    window.exports = window.__edexSavedExports;
-    delete window.__edexSavedModule;
-    delete window.__edexSavedExports;
-}
