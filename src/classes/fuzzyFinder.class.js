@@ -4,7 +4,7 @@ class FuzzyFinder {
             return false;
         }
 
-        window.keyboard.detach();
+        const kbLock = window.keyboard ? window.keyboard.detach() : null;
 
         this.disp = new Modal({
             type: "custom",
@@ -25,8 +25,10 @@ class FuzzyFinder {
             ]
         }, () => {
             delete window.activeFuzzyFinder;
-            window.keyboard.attach();
-            if (window.term && window.term[window.currentTerm]) {
+            if (window.keyboard) window.keyboard.attach(kbLock);
+            if (typeof window._restoreInputAfterModalClose === "function") {
+                window._restoreInputAfterModalClose();
+            } else if ((!window.keyboard || window.keyboard.linkedToTerm) && window.term && window.term[window.currentTerm]) {
                 window.term[window.currentTerm].term.focus();
             }
         });

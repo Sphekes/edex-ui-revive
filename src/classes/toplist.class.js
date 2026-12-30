@@ -197,7 +197,7 @@ class Toplist {
             });
         }
 
-        window.keyboard.detach();
+        const kbLock = window.keyboard ? window.keyboard.detach() : null;
         new Modal(
             {
                 type: "custom",
@@ -225,6 +225,12 @@ class Toplist {
                     clearInterval(updateInterval);
                     updateInterval = null;
                 }
+                if (window.keyboard) window.keyboard.attach(kbLock);
+                if (typeof window._restoreInputAfterModalClose === "function") {
+                    window._restoreInputAfterModalClose();
+                } else if ((!window.keyboard || window.keyboard.linkedToTerm) && window.term && window.term[window.currentTerm]) {
+                    window.term[window.currentTerm].term.focus();
+                }
             }
         );
 
@@ -243,8 +249,6 @@ class Toplist {
         }
 
         updateProcessList();
-        window.keyboard.attach();
-        window.term[window.currentTerm].term.focus();
         updateInterval = setInterval(updateProcessList, 1000);
     }
 }

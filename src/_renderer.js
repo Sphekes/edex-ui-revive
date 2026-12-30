@@ -51,7 +51,33 @@ window._isEditableNonTerminalElement = el => {
     return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || Boolean(el.isContentEditable);
 };
 
-window._hasOpenModal = () => Boolean(document.querySelector(".modal_popup")) || Boolean(window.modals && Object.keys(window.modals).length > 0);
+window._hasOpenModal = () => Boolean(document.querySelector('.modal_popup:not([data-closing="true"])')) || Boolean(window.modals && Object.values(window.modals).some(m => m && !m._closed));
+
+window._restoreInputAfterModalClose = () => {
+    const hasOpen = window._hasOpenModal();
+    const kbDetached = Boolean(window.keyboard && window.keyboard.linkedToTerm === false);
+    if (hasOpen || kbDetached) {
+        if (Array.isArray(window._modalStack)) {
+            for (let i = window._modalStack.length - 1; i >= 0; i--) {
+                const top = window._modalStack[i];
+                if (!top || top._closed) continue;
+                if (typeof top.focus === "function") top.focus();
+                const topEl = document.getElementById("modal_" + top.id);
+                const active = document.activeElement;
+                if (!active || active === document.body || !topEl || !topEl.contains(active)) {
+                    if (typeof top.restoreFocus === "function") top.restoreFocus();
+                }
+                break;
+            }
+        }
+        return false;
+    }
+    if (window.term && window.term[window.currentTerm]) {
+        window.term[window.currentTerm].term.focus();
+        return true;
+    }
+    return false;
+};
 
 window._isActiveTerminalFocused = expectedTermIndex => {
     if (window._hasOpenModal()) return false;
@@ -786,8 +812,12 @@ async function initUI() {
     };
     // Prevent losing hardware keyboard focus on the terminal when using touch keyboard
     window.onmouseup = () => {
-        if (window.keyboard && window.keyboard.linkedToTerm && window.term && window.term[window.currentTerm]) {
-            window.term[window.currentTerm].term.focus();
+        if (window.keyboard && typeof window.keyboard.isTerminalInputAllowed === "function"
+            ? window.keyboard.isTerminalInputAllowed()
+            : (window.keyboard && window.keyboard.linkedToTerm)) {
+            if (window.term && window.term[window.currentTerm]) {
+                window.term[window.currentTerm].term.focus();
+            }
         }
     };
     window.term[0].term.writeln("\033[1m" + `Welcome to eDEX-UI v${window.edexBootstrap.version} - Electron v${window.edexBootstrap.electronVersion}` + "\033[0m");
@@ -986,7 +1016,7 @@ window.openSettings = async () => {
         ? `<label style="display:block;margin-top:4px;font-size:0.85em;cursor:pointer;"><input type="checkbox" id="settingsEditor-clearMaxmindLicenseKey"> Clear saved key</label>`
         : "";
 
-    window.keyboard.detach();
+    const kbLock = window.keyboard ? window.keyboard.detach() : null;
 
     new Modal({
         type: "custom",
@@ -1229,10 +1259,8 @@ window.openSettings = async () => {
             { label: "Restart eDEX", onClick: () => window.edex.app.relaunch() }
         ]
     }, () => {
-        window.keyboard.attach();
-        if (window.term && window.term[window.currentTerm]) {
-            window.term[window.currentTerm].term.focus();
-        }
+        if (window.keyboard) window.keyboard.attach(kbLock);
+        window._restoreInputAfterModalClose();
     });
 };
 
@@ -1367,7 +1395,7 @@ window.openShortcutsHelp = () => {
                         </tr>`;
     });
 
-    window.keyboard.detach();
+    const kbLock = window.keyboard ? window.keyboard.detach() : null;
     new Modal({
         type: "custom",
         title: `Available Keyboard Shortcuts <i>(v${esc(window.edexBootstrap.version)})</i>`,
@@ -1407,10 +1435,8 @@ window.openShortcutsHelp = () => {
             { label: "Reload UI", onClick: () => window.location.reload() }
         ]
     }, () => {
-        window.keyboard.attach();
-        if (window.term && window.term[window.currentTerm]) {
-            window.term[window.currentTerm].term.focus();
-        }
+        if (window.keyboard) window.keyboard.attach(kbLock);
+        window._restoreInputAfterModalClose();
     });
 
     const wrap1 = document.getElementById("shortcutsHelpAccordeon1");

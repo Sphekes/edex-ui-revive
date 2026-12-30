@@ -1,4 +1,17 @@
 window.modals = {};
+window._modalStack = [];
+
+function _isModalEditableElement(el) {
+    if (!el || el.nodeType !== 1) return false;
+    if (el.disabled || el.readOnly) return false;
+    if (el.classList && el.classList.contains("xterm-helper-textarea")) return false;
+    const tag = String(el.tagName || "").toUpperCase();
+    if (tag === "INPUT") {
+        const type = String(el.type || (typeof el.getAttribute === "function" ? el.getAttribute("type") : "") || "").toLowerCase();
+        return type !== "hidden" && type !== "checkbox" && type !== "radio" && type !== "button" && type !== "submit";
+    }
+    return tag === "TEXTAREA" || tag === "SELECT" || Boolean(el.isContentEditable);
+}
 
 function _generateModalId() {
     const alphabet = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz_-";
@@ -25,30 +38,59 @@ class Modal {
         this.onclose = onclose;
         this.classes = "modal_popup";
         this._closed = false;
+        this._lastFocusedEl = null;
 
         let buttons = [];
         let augs = [];
         let zindex = 0;
 
         // Reserve a slot in window.modals
-        window.modals[this.id] = {};
+        window.modals[this.id] = this;
+        window._modalStack = Array.isArray(window._modalStack) ? window._modalStack : [];
+
+        this.restoreFocus = () => {
+            if (this._closed) return false;
+            const modalElement = document.getElementById("modal_" + this.id);
+            if (!modalElement) return false;
+            if (
+                this._lastFocusedEl &&
+                this._lastFocusedEl.isConnected &&
+                modalElement.contains(this._lastFocusedEl) &&
+                _isModalEditableElement(this._lastFocusedEl)
+            ) {
+                this._lastFocusedEl.focus();
+                return true;
+            }
+            const fallback = modalElement.querySelector(
+                'textarea:not([disabled]):not([readonly]), input:not([type="hidden"]):not([type="checkbox"]):not([type="radio"]):not([type="button"]):not([type="submit"]):not([disabled]):not([readonly]), select:not([disabled]), [contenteditable="true"]'
+            );
+            if (fallback && typeof fallback.focus === "function") {
+                fallback.focus();
+                return true;
+            }
+            return false;
+        };
 
         this.close = () => {
             if (this._closed) return;
             this._closed = true;
+            if (Array.isArray(window._modalStack)) {
+                const idx = window._modalStack.indexOf(this);
+                if (idx >= 0) window._modalStack.splice(idx, 1);
+            }
+            delete window.modals[this.id];
+
             const modalElement = document.getElementById("modal_" + this.id);
-            if (!modalElement) {
-                delete window.modals[this.id];
-                return;
+            if (modalElement) {
+                modalElement.dataset.closing = "true";
+                modalElement.setAttribute("class", "modal_popup " + this.type + " blink");
+                if (window.audioManager && window.audioManager.denied) {
+                    window.audioManager.denied.play();
+                }
+                setTimeout(() => {
+                    if (modalElement.parentNode) modalElement.remove();
+                }, 100);
             }
-            modalElement.setAttribute("class", "modal_popup " + this.type + " blink");
-            if (window.audioManager && window.audioManager.denied) {
-                window.audioManager.denied.play();
-            }
-            setTimeout(() => {
-                if (modalElement.parentNode) modalElement.remove();
-                delete window.modals[this.id];
-            }, 100);
 
             if (typeof this.onclose === "function") {
                 this.onclose();
@@ -59,6 +101,11 @@ class Modal {
             if (this._closed) return;
             const modalElement = document.getElementById("modal_" + this.id);
             if (!modalElement) return;
+            if (Array.isArray(window._modalStack)) {
+                const idx = window._modalStack.indexOf(this);
+                if (idx >= 0) window._modalStack.splice(idx, 1);
+                window._modalStack.push(this);
+            }
             modalElement.setAttribute("class", this.classes + " focus");
             Object.keys(window.modals).forEach(id => {
                 if (id === this.id) return;
@@ -143,6 +190,11 @@ class Modal {
         });
         element.appendChild(buttonsRow);
 
+        element.addEventListener("focusin", e => {
+            if (_isModalEditableElement(e && e.target)) {
+                this._lastFocusedEl = e.target;
+            }
+        }, true);
         element.addEventListener("mousedown", () => {
             this.focus();
         });

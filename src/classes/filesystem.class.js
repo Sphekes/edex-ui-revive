@@ -673,7 +673,7 @@ class FilesystemDisplay {
                         <canvas class="pdf_canvas"></canvas>
                     </div>
                 </div>`;
-                if (window.keyboard) window.keyboard.detach();
+                const kbLock = window.keyboard ? window.keyboard.detach() : null;
                 let docReader = null;
                 const newModal = new Modal(
                     {
@@ -685,8 +685,10 @@ class FilesystemDisplay {
                         if (docReader && typeof docReader.destroy === "function") {
                             docReader.destroy();
                         }
-                        if (window.keyboard) window.keyboard.attach();
-                        if (window.term && window.term[window.currentTerm]) {
+                        if (window.keyboard) window.keyboard.attach(kbLock);
+                        if (typeof window._restoreInputAfterModalClose === "function") {
+                            window._restoreInputAfterModalClose();
+                        } else if ((!window.keyboard || window.keyboard.linkedToTerm) && window.term && window.term[window.currentTerm]) {
                             window.term[window.currentTerm].term.focus();
                         }
                     }
@@ -716,7 +718,7 @@ class FilesystemDisplay {
                     return;
                 }
 
-                window.keyboard.detach();
+                const kbLock = window.keyboard ? window.keyboard.detach() : null;
                 const targetPath = block.path;
                 let currentFileMeta = res.meta || null;
                 const modalInst = new Modal(
@@ -756,8 +758,10 @@ class FilesystemDisplay {
                         ]
                     },
                     () => {
-                        window.keyboard.attach();
-                        if (window.term && window.term[window.currentTerm]) {
+                        if (window.keyboard) window.keyboard.attach(kbLock);
+                        if (typeof window._restoreInputAfterModalClose === "function") {
+                            window._restoreInputAfterModalClose();
+                        } else if ((!window.keyboard || window.keyboard.linkedToTerm) && window.term && window.term[window.currentTerm]) {
                             window.term[window.currentTerm].term.focus();
                         }
                     }

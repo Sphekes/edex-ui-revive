@@ -71,12 +71,46 @@ class Keyboard {
         this.ctrlseq = ["", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", "", ""];
         this.container = document.getElementById(opts.container);
 
-        this.linkedToTerm = true;
-        this.detach = () => {
-            this.linkedToTerm = false;
+        if (!window._edexKbDetachLocks) {
+            window._edexKbDetachLocks = new Set();
+        }
+        this._detachSeq = 0;
+        Object.defineProperty(this, "linkedToTerm", {
+            configurable: true,
+            enumerable: true,
+            get: () => window._edexKbDetachLocks.size === 0,
+            set: val => {
+                if (val) {
+                    window._edexKbDetachLocks.clear();
+                } else {
+                    window._edexKbDetachLocks.add("__manual__");
+                }
+            }
+        });
+        this.detach = token => {
+            const lockToken = (token !== undefined && token !== null)
+                ? token
+                : Symbol("kb-detach-" + (++this._detachSeq));
+            window._edexKbDetachLocks.add(lockToken);
+            return lockToken;
         };
-        this.attach = () => {
-            this.linkedToTerm = true;
+        this.attach = token => {
+            if (token !== undefined && token !== null) {
+                window._edexKbDetachLocks.delete(token);
+            } else {
+                const last = Array.from(window._edexKbDetachLocks).pop();
+                if (last !== undefined) {
+                    window._edexKbDetachLocks.delete(last);
+                }
+            }
+            return this.linkedToTerm;
+        };
+        this.isTerminalInputAllowed = () => {
+            if (!this.linkedToTerm) return false;
+            if (typeof window._hasOpenModal === "function" && window._hasOpenModal()) return false;
+            const active = document.activeElement;
+            if (typeof window._isEditableNonTerminalElement === "function" && window._isEditableNonTerminalElement(active)) return false;
+            return true;
         };
 
         // Set default keyboard properties
@@ -259,8 +293,12 @@ class Keyboard {
 
                         key.onmousedown = e => {
                             // Focus active terminal before pressKey so focus-gated shortcuts (e.g. PASTE) work on virtual keyboard
-                            if (window.keyboard && window.keyboard.linkedToTerm && window.term && window.term[window.currentTerm]) {
-                                window.term[window.currentTerm].term.focus();
+                            if (window.keyboard && typeof window.keyboard.isTerminalInputAllowed === "function"
+                                ? window.keyboard.isTerminalInputAllowed()
+                                : (window.keyboard && window.keyboard.linkedToTerm)) {
+                                if (window.term && window.term[window.currentTerm]) {
+                                    window.term[window.currentTerm].term.focus();
+                                }
                             }
                             this.pressKey(key);
                             key.holdTimeout = setTimeout(() => {
@@ -304,8 +342,12 @@ class Keyboard {
                                     this.container.dataset.isAltOn = "true";
                                 }
                             } else {
-                                if (window.keyboard && window.keyboard.linkedToTerm && window.term && window.term[window.currentTerm]) {
-                                    window.term[window.currentTerm].term.focus();
+                                if (window.keyboard && typeof window.keyboard.isTerminalInputAllowed === "function"
+                                    ? window.keyboard.isTerminalInputAllowed()
+                                    : (window.keyboard && window.keyboard.linkedToTerm)) {
+                                    if (window.term && window.term[window.currentTerm]) {
+                                        window.term[window.currentTerm].term.focus();
+                                    }
                                 }
                                 key.holdTimeout = setTimeout(() => {
                                     key.holdInterval = setInterval(() => {
@@ -549,7 +591,7 @@ class Keyboard {
         if (this.container.dataset.isShiftOn === "true") shortcutsCat += "Shift";
 
         let shortcutsTriggered = false;
-        const canRunShortcuts = Boolean(this.linkedToTerm) && !(typeof window._hasOpenModal === "function" && window._hasOpenModal());
+        const canRunShortcuts = this.isTerminalInputAllowed();
 
         if (canRunShortcuts && shortcutsCat.length > 1) {
             this._shortcuts[shortcutsCat].forEach(cut => {
@@ -706,18 +748,32 @@ class Keyboard {
         }
 
         if (cmd === "\n") {
-            if (window.keyboard.linkedToTerm) {
+            if (this.isTerminalInputAllowed() && window.term && window.term[window.currentTerm]) {
                 window.term[window.currentTerm].writelr("");
-            } else {
-                document.activeElement.dispatchEvent(new CustomEvent("change", {detail: "enter" }));
+                return true;
             }
+            const active = document.activeElement;
+            const isEditableTarget = active && !active.disabled && !active.readOnly && (
+                typeof window._isEditableNonTerminalElement === "function"
+                    ? window._isEditableNonTerminalElement(active)
+                    : (active.tagName === "INPUT" || active.tagName === "TEXTAREA" || Boolean(active.isContentEditable))
+            );
+            if (!isEditableTarget) return false;
+            active.dispatchEvent(new CustomEvent("change", { detail: "enter" }));
             return true;
         }
 
 
-        if (window.keyboard.linkedToTerm) {
+        if (this.isTerminalInputAllowed() && window.term && window.term[window.currentTerm]) {
             window.term[window.currentTerm].write(cmd);
         } else {
+            const active = document.activeElement;
+            const isEditableTarget = active && !active.disabled && !active.readOnly && (
+                typeof window._isEditableNonTerminalElement === "function"
+                    ? window._isEditableNonTerminalElement(active)
+                    : (active.tagName === "INPUT" || active.tagName === "TEXTAREA" || Boolean(active.isContentEditable))
+            );
+            if (!isEditableTarget) return false;
             let isDelete = false;
             if (typeof document.activeElement.value !== "undefined") {
                 switch(cmd) {

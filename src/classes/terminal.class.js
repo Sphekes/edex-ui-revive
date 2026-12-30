@@ -458,9 +458,9 @@ class Terminal {
                 ? window._visualizeControlChars(previewRaw)
                 : previewRaw;
 
-            if (window.keyboard && typeof window.keyboard.detach === "function") {
-                window.keyboard.detach();
-            }
+            const kbLock = (window.keyboard && typeof window.keyboard.detach === "function")
+                ? window.keyboard.detach()
+                : null;
             let pasteConfirmed = false;
             const modalInst = new Modal(
                 {
@@ -473,7 +473,11 @@ class Terminal {
                             onClick: () => {
                                 pasteConfirmed = true;
                                 modalInst.close();
+                                const canSend = !window.keyboard || typeof window.keyboard.isTerminalInputAllowed !== "function"
+                                    ? (!window.keyboard || window.keyboard.linkedToTerm !== false)
+                                    : window.keyboard.isTerminalInputAllowed();
                                 if (
+                                    canSend &&
                                     !this._disposed &&
                                     window.currentTerm === targetTab &&
                                     window.term && window.term[targetTab] === this &&
@@ -488,10 +492,18 @@ class Terminal {
                 },
                 () => {
                     if (window.keyboard && typeof window.keyboard.attach === "function") {
-                        window.keyboard.attach();
+                        window.keyboard.attach(kbLock);
                     }
-                    if (!pasteConfirmed && !this._disposed && window.currentTerm === targetTab) {
-                        this.term.focus();
+                    if (!pasteConfirmed) {
+                        if (typeof window._restoreInputAfterModalClose === "function") {
+                            window._restoreInputAfterModalClose();
+                        } else if (!this._disposed && window.currentTerm === targetTab && (!window.keyboard || window.keyboard.linkedToTerm !== false)) {
+                            this.term.focus();
+                        }
+                    } else if (typeof window._hasOpenModal === "function" && window._hasOpenModal()) {
+                        if (typeof window._restoreInputAfterModalClose === "function") {
+                            window._restoreInputAfterModalClose();
+                        }
                     }
                 }
             );
