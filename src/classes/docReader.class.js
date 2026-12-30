@@ -35,6 +35,8 @@ class DocReader {
         const MIN_ZOOM = 50;
         const MAX_ZOOM = 250;
         const ZOOM_STEP = 25;
+        const MAX_CANVAS_DIM = 4096;
+        const MAX_CANVAS_PIXELS = 16 * 1024 * 1024;
 
         let pdfDoc = null;
         let pageNum = 1;
@@ -72,16 +74,24 @@ class DocReader {
                 const effectiveScale = baseScale * (zoom / 100);
                 const outputScale = window.devicePixelRatio || 1;
                 const viewport = page.getViewport({ scale: effectiveScale });
+                const rawW = Math.max(1, viewport.width * outputScale);
+                const rawH = Math.max(1, viewport.height * outputScale);
+                const dimClamp = Math.min(1, MAX_CANVAS_DIM / rawW, MAX_CANVAS_DIM / rawH);
+                const areaClamp = (rawW * rawH > MAX_CANVAS_PIXELS)
+                    ? Math.sqrt(MAX_CANVAS_PIXELS / (rawW * rawH))
+                    : 1;
+                const clampRatio = Math.min(dimClamp, areaClamp);
+                const renderScale = outputScale * clampRatio;
 
-                canvas.width = Math.max(1, Math.floor(viewport.width * outputScale));
-                canvas.height = Math.max(1, Math.floor(viewport.height * outputScale));
+                canvas.width = Math.max(1, Math.min(MAX_CANVAS_DIM, Math.floor(viewport.width * renderScale)));
+                canvas.height = Math.max(1, Math.min(MAX_CANVAS_DIM, Math.floor(viewport.height * renderScale)));
                 canvas.style.width = `${Math.floor(viewport.width)}px`;
                 canvas.style.height = `${Math.floor(viewport.height)}px`;
 
                 const renderTask = page.render({
                     canvasContext: context,
                     viewport,
-                    transform: outputScale !== 1 ? [outputScale, 0, 0, outputScale, 0, 0] : null
+                    transform: renderScale !== 1 ? [renderScale, 0, 0, renderScale, 0, 0] : null
                 });
                 activeRenderTask = renderTask;
                 return renderTask.promise.then(() => {
@@ -180,7 +190,7 @@ class DocReader {
                 const availW = Math.max(100, container.clientWidth - padX - 8);
                 const availH = Math.max(100, container.clientHeight - padY - 8);
                 const fitScale = Math.min(availW / unscaled.width, availH / unscaled.height);
-                baseScale = Math.min(2.5, Math.max(0.4, fitScale));
+                baseScale = Math.min(2.5, Math.max(0.01, fitScale));
             }
             this.renderPage(pageNum);
         }).catch(err => {
