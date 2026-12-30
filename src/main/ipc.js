@@ -561,7 +561,11 @@ function registerMainIpc(ctx) {
             ? stripDangerousKeys(existing.trustedExternalAssets)
             : {};
         nextTrust[`${kind}:${name}`] = hash;
-        const merged = mergeSettingsPreservingSecrets(existing, { trustedExternalAssets: nextTrust });
+        const merged = mergeSettingsPreservingSecrets(
+            existing,
+            { trustedExternalAssets: nextTrust },
+            { allowTrustUpdate: true }
+        );
         atomicWriteFileSync(settingsFile, JSON.stringify(merged, "", 4), {
             encoding: "utf-8",
             mode: 0o600
@@ -749,7 +753,9 @@ function registerMainIpc(ctx) {
                 error: "settings.json cannot be accessed through the generic file editor; use the Settings modal instead."
             };
         }
-        const res = await readFileBounded(filePath, MAX_TEXT_FILE_BYTES);
+        const res = await readFileBounded(filePath, MAX_TEXT_FILE_BYTES, {
+            protectedPaths: [resolvedSettingsFile]
+        });
         if (!res.ok) {
             if (res.tooLarge) {
                 return {
@@ -784,7 +790,9 @@ function registerMainIpc(ctx) {
                 error: "settings.json cannot be accessed through the generic file reader."
             };
         }
-        const res = await readFileBounded(filePath, MAX_PDF_FILE_BYTES);
+        const res = await readFileBounded(filePath, MAX_PDF_FILE_BYTES, {
+            protectedPaths: [resolvedSettingsFile]
+        });
         if (!res.ok) {
             if (res.tooLarge) {
                 return {

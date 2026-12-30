@@ -221,10 +221,29 @@ function isSameRealPath(pathA, pathB) {
     }
 }
 
+function isSameFileIdentity(statA, statB) {
+    if (!statA || !statB) return false;
+    const inoA = Number(statA.ino);
+    const inoB = Number(statB.ino);
+    if (!Number.isFinite(inoA) || !Number.isFinite(inoB) || inoA <= 0 || inoB <= 0) {
+        return false;
+    }
+    return Number(statA.dev) === Number(statB.dev) && inoA === inoB;
+}
+
 function isProtectedConfigPath(targetPath, protectedFile) {
     if (typeof targetPath !== "string" || typeof protectedFile !== "string") return false;
     if (!targetPath.trim() || !protectedFile.trim()) return false;
     if (isSameRealPath(targetPath, protectedFile)) return true;
+    try {
+        const statTarget = fs.statSync(targetPath);
+        const statProtected = fs.statSync(protectedFile);
+        if (isSameFileIdentity(statTarget, statProtected)) {
+            return true;
+        }
+    } catch {
+        // Fall through to parent-dir check for missing paths
+    }
     try {
         const resolvedTarget = path.resolve(targetPath);
         const resolvedProtected = path.resolve(protectedFile);
@@ -243,11 +262,12 @@ function isProtectedConfigPath(targetPath, protectedFile) {
     }
 }
 
-async function readFileBounded(filePath, maxBytes) {
+async function readFileBounded(filePath, maxBytes, opts = {}) {
     if (typeof filePath !== "string" || !filePath.trim()) {
         return { ok: false, error: "Invalid file path" };
     }
     const resolved = path.resolve(filePath);
+    const protectedPaths = Array.isArray(opts.protectedPaths) ? opts.protectedPaths : [];
     let fh;
     let isSymlink = false;
     try {
@@ -257,6 +277,25 @@ async function readFileBounded(filePath, maxBytes) {
         const stat = await fh.stat();
         if (!stat.isFile()) {
             return { ok: false, error: "Target is not a regular file" };
+        }
+        for (const protectedPath of protectedPaths) {
+            if (isProtectedConfigPath(resolved, protectedPath)) {
+                return {
+                    ok: false,
+                    error: "Protected configuration file cannot be accessed through the generic file reader."
+                };
+            }
+            try {
+                const protStat = await fs.promises.stat(protectedPath);
+                if (isSameFileIdentity(stat, protStat)) {
+                    return {
+                        ok: false,
+                        error: "Protected configuration file cannot be accessed through the generic file reader."
+                    };
+                }
+            } catch {
+                // Ignore missing protected path
+            }
         }
         if (stat.size > maxBytes) {
             return {
@@ -358,6 +397,19 @@ async function writeTextFileChecked(filePath, content, expectedMeta, opts = {}) 
         const fstat = await fh.stat();
         if (!fstat.isFile()) {
             return { ok: false, error: "Target is not a regular file." };
+        }
+        for (const protectedPath of protectedPaths) {
+            try {
+                const protStat = await fs.promises.stat(protectedPath);
+                if (isSameFileIdentity(fstat, protStat)) {
+                    return {
+                        ok: false,
+                        error: "Protected configuration file cannot be modified through the generic file editor."
+                    };
+                }
+            } catch {
+                // Ignore missing protected path
+            }
         }
 
         if (hasValidMeta) {
@@ -512,16 +564,17 @@ function sanitizeSettingsForRenderer(raw) {
     return copy;
 }
 
-function mergeSettingsPreservingSecrets(existing, patch) {
+function mergeSettingsPreservingSecrets(existing, patch, opts = {}) {
     const base = stripDangerousKeys(existing);
     const incoming = stripDangerousKeys(patch);
     const merged = Object.assign({}, base, incoming);
+    const allowTrustUpdate = Boolean(opts && opts.allowTrustUpdate === true);
 
     if (merged.env && typeof merged.env === "object" && !Array.isArray(merged.env)) {
         merged.env = stripDangerousKeys(merged.env);
     }
 
-    if (incoming.trustedExternalAssets && typeof incoming.trustedExternalAssets === "object" && !Array.isArray(incoming.trustedExternalAssets)) {
+    if (allowTrustUpdate && incoming.trustedExternalAssets && typeof incoming.trustedExternalAssets === "object" && !Array.isArray(incoming.trustedExternalAssets)) {
         merged.trustedExternalAssets = stripDangerousKeys(incoming.trustedExternalAssets);
     } else if (base.trustedExternalAssets && typeof base.trustedExternalAssets === "object" && !Array.isArray(base.trustedExternalAssets)) {
         merged.trustedExternalAssets = stripDangerousKeys(base.trustedExternalAssets);
@@ -679,6 +732,7 @@ module.exports = {
     isSafeAssetName,
     isPathInsideDir,
     isSameRealPath,
+    isSameFileIdentity,
     isProtectedConfigPath,
     readFileBounded,
     writeTextFileChecked,
