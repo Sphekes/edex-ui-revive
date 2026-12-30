@@ -1,0 +1,317 @@
+const fs = require("fs");
+const Color = require("color");
+
+const MAX_TEXT_FILE_BYTES = 2 * 1024 * 1024;
+const MAX_PDF_FILE_BYTES = 100 * 1024 * 1024;
+
+const ALLOWED_LOG_LEVELS = new Set([
+    "info",
+    "note",
+    "warn",
+    "error",
+    "debug",
+    "success",
+    "complete",
+    "pending",
+    "watch",
+    "start",
+    "fatal"
+]);
+
+const SI_ALLOWED_METHODS = new Set([
+    "cpu",
+    "currentLoad",
+    "cpuTemperature",
+    "processes",
+    "mem",
+    "battery",
+    "system",
+    "chassis",
+    "networkInterfaces",
+    "networkStats",
+    "networkConnections",
+    "fsSize",
+    "blockDevices"
+]);
+
+const ZERO_ARG_COLOR_FUNCS = new Set(["negate", "grayscale"]);
+const ONE_ARG_COLOR_FUNCS = new Set([
+    "lighten",
+    "darken",
+    "saturate",
+    "desaturate",
+    "whiten",
+    "blacken",
+    "fade",
+    "opaquer",
+    "rotate",
+    "mix"
+]);
+
+const ANSI_BASE_HEX = {
+    black: "#2e3436",
+    red: "#cc0000",
+    green: "#4e9a06",
+    yellow: "#c4a000",
+    blue: "#3465a4",
+    magenta: "#75507b",
+    cyan: "#06989a",
+    white: "#d3d7cf",
+    brightBlack: "#555753",
+    brightRed: "#ef2929",
+    brightGreen: "#8ae234",
+    brightYellow: "#fce94f",
+    brightBlue: "#729fcf",
+    brightMagenta: "#ad7fa8",
+    brightCyan: "#34e2e2",
+    brightWhite: "#eeeeec"
+};
+
+function isSafeExternalUrl(rawUrl) {
+    if (typeof rawUrl !== "string") return false;
+    const trimmed = rawUrl.trim();
+    if (!trimmed) return false;
+    try {
+        const parsed = new URL(trimmed);
+        return parsed.protocol === "https:" || parsed.protocol === "http:";
+    } catch {
+        return false;
+    }
+}
+
+function isSafeAssetName(name) {
+    if (typeof name !== "string") return false;
+    if (name.length === 0 || name.length > 128) return false;
+    if (name === "." || name === "..") return false;
+    if (/[\/\\\0]/.test(name)) return false;
+    if (name.includes("..")) return false;
+    return true;
+}
+
+function parseShellArgs(raw) {
+    if (Array.isArray(raw)) {
+        return raw.map(v => String(v)).filter(s => s.length > 0);
+    }
+    if (typeof raw !== "string") return [];
+    const input = raw.trim();
+    if (!input) return [];
+
+    const args = [];
+    let current = "";
+    let inSingle = false;
+    let inDouble = false;
+    let tokenStarted = false;
+
+    for (let i = 0; i < input.length; i++) {
+        const ch = input[i];
+        if (inSingle) {
+            if (ch === "'") {
+                inSingle = false;
+            } else {
+                current += ch;
+            }
+            continue;
+        }
+        if (inDouble) {
+            if (ch === '"') {
+                inDouble = false;
+            } else if (ch === "\\" && i + 1 < input.length && (input[i + 1] === '"' || input[i + 1] === "\\" || input[i + 1] === "$" || input[i + 1] === "`")) {
+                current += input[++i];
+            } else {
+                current += ch;
+            }
+            continue;
+        }
+        if (ch === "'") {
+            inSingle = true;
+            tokenStarted = true;
+        } else if (ch === '"') {
+            inDouble = true;
+            tokenStarted = true;
+        } else if (ch === "\\" && i + 1 < input.length) {
+            current += input[++i];
+            tokenStarted = true;
+        } else if (/\s/.test(ch)) {
+            if (tokenStarted) {
+                args.push(current);
+                current = "";
+                tokenStarted = false;
+            }
+        } else {
+            current += ch;
+            tokenStarted = true;
+        }
+    }
+
+    if (tokenStarted) {
+        args.push(current);
+    }
+    return args;
+}
+
+function sanitizeSettingsForRenderer(raw) {
+    const src = (raw && typeof raw === "object") ? raw : {};
+    const copy = Object.assign({}, src);
+    const hasKey = typeof src.maxmindLicenseKey === "string" && src.maxmindLicenseKey.trim().length > 0;
+    copy.maxmindLicenseKey = "";
+    copy.hasMaxmindLicenseKey = hasKey;
+    delete copy.clearMaxmindLicenseKey;
+    return copy;
+}
+
+function mergeSettingsPreservingSecrets(existing, patch) {
+    const base = (existing && typeof existing === "object") ? existing : {};
+    const incoming = (patch && typeof patch === "object") ? patch : {};
+    const merged = Object.assign({}, base, incoming);
+
+    if (incoming.clearMaxmindLicenseKey === true) {
+        merged.maxmindLicenseKey = "";
+    } else if (typeof incoming.maxmindLicenseKey === "string" && incoming.maxmindLicenseKey.trim().length > 0) {
+        merged.maxmindLicenseKey = incoming.maxmindLicenseKey.trim();
+    } else {
+        merged.maxmindLicenseKey = typeof base.maxmindLicenseKey === "string" ? base.maxmindLicenseKey : "";
+    }
+
+    delete merged.hasMaxmindLicenseKey;
+    delete merged.clearMaxmindLicenseKey;
+    delete merged.nointroOverride;
+    delete merged.nocursorOverride;
+
+    Object.keys(merged).forEach(key => {
+        if (merged[key] === "undefined" || typeof merged[key] === "undefined") {
+            delete merged[key];
+        }
+    });
+
+    return merged;
+}
+
+function parseColorFilterSteps(rawFilter) {
+    if (!Array.isArray(rawFilter) || rawFilter.length === 0) return null;
+    const steps = [];
+    for (const step of rawFilter) {
+        if (typeof step !== "string") return null;
+        const openIdx = step.indexOf("(");
+        const closeIdx = step.indexOf(")");
+        if (openIdx <= 0 || closeIdx < openIdx) return null;
+
+        const func = step.slice(0, openIdx).trim();
+        if (ZERO_ARG_COLOR_FUNCS.has(func)) {
+            steps.push({ func, arg: [] });
+            continue;
+        }
+        if (!ONE_ARG_COLOR_FUNCS.has(func)) {
+            return null;
+        }
+        const argStr = step.slice(openIdx + 1, closeIdx).trim();
+        if (argStr.length === 0) return null;
+        const num = Number(argStr);
+        if (!Number.isFinite(num)) return null;
+        steps.push({ func, arg: [num] });
+    }
+    return steps;
+}
+
+function resolveThemePalette(theme) {
+    const colors = (theme && theme.colors && typeof theme.colors === "object") ? theme.colors : {};
+    const term = (theme && theme.terminal && typeof theme.terminal === "object") ? theme.terminal : {};
+
+    const r = Number.isFinite(Number(colors.r)) ? Number(colors.r) : 255;
+    const g = Number.isFinite(Number(colors.g)) ? Number(colors.g) : 255;
+    const b = Number.isFinite(Number(colors.b)) ? Number(colors.b) : 255;
+    const themeColor = `rgb(${r}, ${g}, ${b})`;
+
+    const filterSteps = parseColorFilterSteps(term.colorFilter);
+    const defaultColorify = (base, target) => Color(base).grayscale().mix(Color(target), 0.3).hex();
+
+    const colorify = filterSteps
+        ? (base, target) => {
+            try {
+                let c = Color(base);
+                const t = Color(target);
+                for (const step of filterSteps) {
+                    if (step.func === "mix") {
+                        c = c.mix(t, ...step.arg);
+                    } else {
+                        c = c[step.func](...step.arg);
+                    }
+                }
+                return c.hex();
+            } catch {
+                return defaultColorify(base, target);
+            }
+        }
+        : defaultColorify;
+
+    const palette = {
+        foreground: term.foreground,
+        background: term.background,
+        cursor: term.cursor,
+        cursorAccent: term.cursorAccent,
+        selectionBackground: term.selectionBackground || term.selection
+    };
+
+    for (const [key, fallbackHex] of Object.entries(ANSI_BASE_HEX)) {
+        palette[key] = colors[key] || colorify(fallbackHex, themeColor);
+    }
+
+    return palette;
+}
+
+function atomicWriteFileSync(targetPath, data, opts) {
+    let encoding;
+    let mode;
+    if (typeof opts === "string") {
+        encoding = opts;
+    } else if (opts && typeof opts === "object") {
+        encoding = opts.encoding;
+        mode = opts.mode;
+    }
+
+    const tmpPath = `${targetPath}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 8)}.tmp`;
+    try {
+        const writeOpts = {};
+        if (typeof encoding === "string") writeOpts.encoding = encoding;
+        if (typeof mode === "number") writeOpts.mode = mode;
+
+        if (Object.keys(writeOpts).length > 0) {
+            fs.writeFileSync(tmpPath, data, writeOpts);
+        } else {
+            fs.writeFileSync(tmpPath, data);
+        }
+        if (typeof mode === "number" && process.platform !== "win32") {
+            try {
+                fs.chmodSync(tmpPath, mode);
+            } catch {}
+        }
+        fs.renameSync(tmpPath, targetPath);
+    } catch (err) {
+        try { fs.unlinkSync(tmpPath); } catch {}
+        throw err;
+    }
+}
+
+function ensureStrictFileMode(filePath, mode = 0o600) {
+    if (process.platform === "win32") return;
+    try {
+        if (fs.existsSync(filePath)) {
+            fs.chmodSync(filePath, mode);
+        }
+    } catch {}
+}
+
+module.exports = {
+    MAX_TEXT_FILE_BYTES,
+    MAX_PDF_FILE_BYTES,
+    ALLOWED_LOG_LEVELS,
+    SI_ALLOWED_METHODS,
+    isSafeExternalUrl,
+    isSafeAssetName,
+    parseShellArgs,
+    sanitizeSettingsForRenderer,
+    mergeSettingsPreservingSecrets,
+    parseColorFilterSteps,
+    resolveThemePalette,
+    atomicWriteFileSync,
+    ensureStrictFileMode
+};
