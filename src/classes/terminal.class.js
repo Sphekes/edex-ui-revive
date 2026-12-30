@@ -394,19 +394,31 @@ class Terminal {
             this._exitChannel = "terminal:exit:" + this.sessionId;
 
             this._closed = false;
+            this._paused = false;
             this._ipcCleaned = false;
             this.onclosed = () => {};
             this.onopened = () => {};
             this.onresized = () => {};
             this.ondisconnected = () => {};
+            this.setPaused = paused => {
+                this._paused = Boolean(paused);
+            };
+
+            const osMod = require("os");
+            const fsMod = require("fs");
+            const { execFile } = require("child_process");
 
             this._disableCWDtracking = false;
             this._getTtyCWD = tty => {
                 return new Promise((resolve, reject) => {
-                    let pid = tty.pid || tty._pid;
-                    switch(require("os").type()) {
+                    const pid = Number(tty.pid || tty._pid);
+                    if (!Number.isInteger(pid) || pid <= 0) {
+                        reject(new Error("Invalid TTY PID"));
+                        return;
+                    }
+                    switch (osMod.type()) {
                         case "Linux":
-                            require("fs").readlink(`/proc/${pid}/cwd`, (e, cwd) => {
+                            fsMod.readlink(`/proc/${pid}/cwd`, (e, cwd) => {
                                 if (e !== null) {
                                     reject(e);
                                 } else {
@@ -415,12 +427,17 @@ class Terminal {
                             });
                             break;
                         case "Darwin":
-                            require("child_process").exec(`lsof -a -d cwd -p ${pid} | tail -1 | awk '{ for (i=9; i<=NF; i++) printf "%s ", $i }'`, (e, cwd) => {
+                            execFile("lsof", ["-a", "-d", "cwd", "-Fn", "-p", String(pid)], { timeout: 3000 }, (e, stdout) => {
                                 if (e !== null) {
                                     reject(e);
-                                } else {
-                                    resolve(cwd.trim());
+                                    return;
                                 }
+                                const lines = String(stdout || "").split(/\r?\n/).filter(l => l.startsWith("n"));
+                                if (lines.length === 0) {
+                                    reject(new Error("Could not parse lsof cwd output"));
+                                    return;
+                                }
+                                resolve(lines[lines.length - 1].slice(1).trim());
                             });
                             break;
                         default:
@@ -430,27 +447,33 @@ class Terminal {
             };
             this._getTtyProcess = tty => {
                 return new Promise((resolve, reject) => {
-                    let pid = tty.pid || tty._pid;
-                    switch(require("os").type()) {
-                        case "Linux":
-                        case "Darwin":
-                            require("child_process").exec(`ps -o comm --no-headers --sort=+pid -g ${pid} | tail -1`, (e, proc) => {
-                                if (e !== null) {
-                                    reject(e);
-                                } else {
-                                    resolve(proc.trim());
-                                }
-                            });
-                            break;
-                        default:
-                            reject("Unsupported OS");
+                    const pid = Number(tty.pid || tty._pid);
+                    if (!Number.isInteger(pid) || pid <= 0) {
+                        reject(new Error("Invalid TTY PID"));
+                        return;
+                    }
+                    const osType = osMod.type();
+                    if (osType === "Linux" || osType === "Darwin") {
+                        const psArgs = osType === "Linux"
+                            ? ["-o", "comm=", "--sort=+pid", "-g", String(pid)]
+                            : ["-o", "comm=", "-g", String(pid)];
+                        execFile("ps", psArgs, { timeout: 3000 }, (e, stdout) => {
+                            if (e !== null) {
+                                reject(e);
+                                return;
+                            }
+                            const lines = String(stdout || "").split(/\r?\n/).map(s => s.trim()).filter(Boolean);
+                            resolve(lines.length > 0 ? lines[lines.length - 1] : "");
+                        });
+                    } else {
+                        reject("Unsupported OS");
                     }
                 });
             };
             this._nextTickUpdateTtyCWD = false;
             this._nextTickUpdateProcess = false;
             this._tick = setInterval(() => {
-                if (this._closed) return;
+                if (this._closed || this._paused) return;
                 if (this._nextTickUpdateTtyCWD && this._disableCWDtracking === false) {
                     this._nextTickUpdateTtyCWD = false;
                     this._getTtyCWD(this.tty).then(cwd => {
@@ -497,7 +520,11 @@ class Terminal {
                 }
             }, 1000);
 
-            this.tty = this.Pty.spawn(opts.shell || "bash", (opts.params.length > 0 ? opts.params : (process.platform === "win32" ? [] : ["--login"])), {
+            const spawnParams = Array.isArray(opts.params)
+                ? opts.params
+                : (typeof opts.params === "string" && opts.params.trim() ? opts.params.trim().split(/\s+/) : []);
+
+            this.tty = this.Pty.spawn(opts.shell || "bash", (spawnParams.length > 0 ? spawnParams : (process.platform === "win32" ? [] : ["--login"])), {
                 name: opts.env.TERM || "xterm-256color",
                 cols: 80,
                 rows: 24,
