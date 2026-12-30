@@ -68,54 +68,72 @@ class Netstat {
         }
     }
     updateInfo() {
+        const stateEl = document.querySelector("#mod_netstat_innercontainer > div:first-child > h2");
+        const ipEl = document.querySelector("#mod_netstat_innercontainer > div:nth-child(2) > h2");
+        const pingEl = document.querySelector("#mod_netstat_innercontainer > div:nth-child(3) > h2");
+        const inameEl = document.getElementById("mod_netstat_iname");
+
+        if (window.settings && window.settings.offlineMode === true) {
+            this.iface = null;
+            this.offline = true;
+            this.ipinfo = { ip: null, geo: null };
+            if (inameEl) inameEl.textContent = "Interface: (offline mode)";
+            if (stateEl) stateEl.textContent = "OFFLINE";
+            if (ipEl) ipEl.textContent = "--.--.--.--";
+            if (pingEl) pingEl.textContent = "--ms";
+            return;
+        }
+
         window.si.networkInterfaces().then(async data => {
             let offline = false;
 
-            const stateEl = document.querySelector("#mod_netstat_innercontainer > div:first-child > h2");
-            const ipEl = document.querySelector("#mod_netstat_innercontainer > div:nth-child(2) > h2");
-            const pingEl = document.querySelector("#mod_netstat_innercontainer > div:nth-child(3) > h2");
-            const inameEl = document.getElementById("mod_netstat_iname");
+            const curStateEl = document.querySelector("#mod_netstat_innercontainer > div:first-child > h2");
+            const curIpEl = document.querySelector("#mod_netstat_innercontainer > div:nth-child(2) > h2");
+            const curPingEl = document.querySelector("#mod_netstat_innercontainer > div:nth-child(3) > h2");
+            const curInameEl = document.getElementById("mod_netstat_iname");
 
             if (!Array.isArray(data) || data.length === 0) {
                 this.iface = null;
                 this.offline = true;
-                if (inameEl) inameEl.textContent = "Interface: (offline)";
-                if (stateEl) stateEl.textContent = "OFFLINE";
-                if (ipEl) ipEl.textContent = "--.--.--.--";
-                if (pingEl) pingEl.textContent = "--ms";
+                this.ipinfo = { ip: null, geo: null };
+                if (curInameEl) curInameEl.textContent = "Interface: (offline)";
+                if (curStateEl) curStateEl.textContent = "OFFLINE";
+                if (curIpEl) curIpEl.textContent = "--.--.--.--";
+                if (curPingEl) curPingEl.textContent = "--ms";
                 return;
             }
 
-            let net = data[0];
-            let netID = 0;
-            const useBoundLocal = typeof window.settings.iface === "string" && window.settings.iface.length > 0;
+            const boundIface = (window.settings && typeof window.settings.iface === "string")
+                ? window.settings.iface.trim()
+                : "";
+            const useBoundLocal = boundIface.length > 0;
+            let net = null;
 
             if (useBoundLocal) {
-                while (net.iface !== window.settings.iface) {
-                    netID++;
-                    if (data[netID]) {
-                        net = data[netID];
-                    } else {
-                        // No detected interface has the custom iface name, fallback to automatic detection on next loop
-                        window.settings.iface = false;
-                        return false;
-                    }
+                net = data.find(d => d && d.iface === boundIface) || null;
+                if (!net || net.operstate !== "up" || !net.ip4 || net.ip4 === "127.0.0.1") {
+                    // Strictly preserve user's configured interface and fail closed offline
+                    this.iface = null;
+                    this.offline = true;
+                    this.ipinfo = { ip: null, geo: null };
+                    if (curInameEl) curInameEl.textContent = `Interface: ${boundIface} (unavailable)`;
+                    if (curStateEl) curStateEl.textContent = "OFFLINE";
+                    if (curIpEl) curIpEl.textContent = "--.--.--.--";
+                    if (curPingEl) curPingEl.textContent = "--ms";
+                    return false;
                 }
             } else {
                 // Find the first external, IPv4 connected networkInterface (allow virtual/TUN interfaces without MAC)
-                while (net.operstate !== "up" || net.internal === true || net.ip4 === "") {
-                    netID++;
-                    if (data[netID]) {
-                        net = data[netID];
-                    } else {
-                        this.iface = null;
-                        this.offline = true;
-                        if (inameEl) inameEl.textContent = "Interface: (offline)";
-                        if (stateEl) stateEl.textContent = "OFFLINE";
-                        if (ipEl) ipEl.textContent = "--.--.--.--";
-                        if (pingEl) pingEl.textContent = "--ms";
-                        return;
-                    }
+                net = data.find(d => d && d.operstate === "up" && d.internal !== true && d.ip4 !== "") || null;
+                if (!net) {
+                    this.iface = null;
+                    this.offline = true;
+                    this.ipinfo = { ip: null, geo: null };
+                    if (curInameEl) curInameEl.textContent = "Interface: (offline)";
+                    if (curStateEl) curStateEl.textContent = "OFFLINE";
+                    if (curIpEl) curIpEl.textContent = "--.--.--.--";
+                    if (curPingEl) curPingEl.textContent = "--ms";
+                    return;
                 }
             }
 
@@ -123,7 +141,7 @@ class Netstat {
 
             this.iface = net.iface;
             this.internalIPv4 = net.ip4;
-            if (inameEl) inameEl.textContent = "Interface: " + net.iface;
+            if (curInameEl) curInameEl.textContent = "Interface: " + net.iface;
 
             if (net.ip4 === "127.0.0.1") {
                 offline = true;
@@ -137,7 +155,7 @@ class Netstat {
                                 ip: res.ip,
                                 geo: res.geo || null
                             };
-                            if (ipEl) ipEl.textContent = res.ip;
+                            if (curIpEl) curIpEl.textContent = res.ip;
                             this.runsBeforeGeoIPUpdate = 10;
                         } else if (res && res.error) {
                             const key = String(res.error);
@@ -158,17 +176,16 @@ class Netstat {
                 const pingLocal = useBoundLocal ? net.ip4 : undefined;
                 let p = await this.ping(pingTarget, 80, pingLocal)
                     .catch(() => this.ping(pingTarget, 443, pingLocal))
-                    .catch(() => (pingLocal ? this.ping(pingTarget, 443) : Promise.reject()))
                     .catch(() => { offline = true; });
 
                 this.offline = offline;
                 if (offline) {
-                    if (stateEl) stateEl.textContent = "OFFLINE";
-                    if (ipEl) ipEl.textContent = "--.--.--.--";
-                    if (pingEl) pingEl.textContent = "--ms";
+                    if (curStateEl) curStateEl.textContent = "OFFLINE";
+                    if (curIpEl) curIpEl.textContent = "--.--.--.--";
+                    if (curPingEl) curPingEl.textContent = "--ms";
                 } else {
-                    if (stateEl) stateEl.textContent = "ONLINE";
-                    if (pingEl) pingEl.textContent = Math.round(p) + "ms";
+                    if (curStateEl) curStateEl.textContent = "ONLINE";
+                    if (curPingEl) curPingEl.textContent = Math.round(p) + "ms";
                 }
             }
         }).catch(() => {});

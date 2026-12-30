@@ -16,6 +16,7 @@ const {
     isProtectedConfigPath,
     readFileBounded,
     writeTextFileChecked,
+    isValidPingTarget,
     sha256Text,
     analyzeExternalKeyboard,
     isAuthorizedSender,
@@ -129,6 +130,31 @@ function registerMainIpc(ctx) {
             return stripDangerousKeys(s.trustedExternalAssets);
         }
         return {};
+    };
+
+    const resolveStrictBoundLocalAddress = (settings, requestedLocal) => {
+        if (settings && settings.offlineMode === true) {
+            return { blocked: true, error: "Offline mode enabled" };
+        }
+        const boundIface = (settings && typeof settings.iface === "string") ? settings.iface.trim() : "";
+        if (boundIface.length > 0) {
+            const ifaces = os.networkInterfaces();
+            const entries = ifaces[boundIface];
+            const ipv4Entry = Array.isArray(entries)
+                ? entries.find(addr => addr && !addr.internal && (addr.family === "IPv4" || addr.family === 4))
+                : null;
+            if (!ipv4Entry || !ipv4Entry.address) {
+                return { blocked: true, error: "Configured network interface is unavailable" };
+            }
+            return { blocked: false, localAddress: ipv4Entry.address };
+        }
+        if (requestedLocal !== undefined && requestedLocal !== "") {
+            if (typeof requestedLocal !== "string" || net.isIP(requestedLocal) === 0) {
+                return { blocked: true, error: "Invalid localAddress" };
+            }
+            return { blocked: false, localAddress: requestedLocal };
+        }
+        return { blocked: false, localAddress: undefined };
     };
 
     const isArchLinux = detectArchLinux();
@@ -369,7 +395,8 @@ function registerMainIpc(ctx) {
         const geoChanged = (
             existing.maxmindAccountId !== merged.maxmindAccountId ||
             existing.maxmindLicenseKey !== merged.maxmindLicenseKey ||
-            existing.geoipDbPath !== merged.geoipDbPath
+            existing.geoipDbPath !== merged.geoipDbPath ||
+            (existing.offlineMode === true && merged.offlineMode !== true)
         );
         if (geoChanged) {
             initGeoip(merged);
@@ -828,13 +855,22 @@ function registerMainIpc(ctx) {
     handleSecure("net:ping", (e, opts) => {
         const target = (opts && typeof opts.target === "string" && opts.target.trim()) ? opts.target.trim() : "1.1.1.1";
         const port = Number(opts && opts.port);
-        const localAddress = (opts && typeof opts.localAddress === "string" && opts.localAddress.trim())
+        const requestedLocal = (opts && typeof opts.localAddress === "string" && opts.localAddress.trim())
             ? opts.localAddress.trim()
             : undefined;
 
+        if (!isValidPingTarget(target)) {
+            return Promise.resolve({ ok: false, error: "Invalid ping target" });
+        }
         if (!Number.isInteger(port) || !ALLOWED_PING_PORTS.has(port)) {
             return Promise.resolve({ ok: false, error: "Disallowed ping port" });
         }
+
+        const bindCheck = resolveStrictBoundLocalAddress(getSettings() || {}, requestedLocal);
+        if (bindCheck.blocked) {
+            return Promise.resolve({ ok: false, error: bindCheck.error });
+        }
+        const localAddress = bindCheck.localAddress;
 
         return new Promise(resolve => {
             const s = new net.Socket();
@@ -862,9 +898,15 @@ function registerMainIpc(ctx) {
     });
 
     handleSecure("net:getPublicIp", (e, opts) => {
-        const localAddress = (opts && typeof opts.localAddress === "string" && opts.localAddress.trim())
+        const requestedLocal = (opts && typeof opts.localAddress === "string" && opts.localAddress.trim())
             ? opts.localAddress.trim()
             : undefined;
+
+        const bindCheck = resolveStrictBoundLocalAddress(getSettings() || {}, requestedLocal);
+        if (bindCheck.blocked) {
+            return Promise.resolve({ ok: false, error: bindCheck.error });
+        }
+        const localAddress = bindCheck.localAddress;
 
         return new Promise(resolve => {
             let settled = false;
@@ -922,7 +964,7 @@ function registerMainIpc(ctx) {
 
     handleSecure("net:checkForUpdates", () => {
         const settings = getSettings() || {};
-        if (settings.checkForUpdates !== true) {
+        if (settings.offlineMode === true || settings.checkForUpdates !== true) {
             return Promise.resolve({ ok: true, skipped: true });
         }
 

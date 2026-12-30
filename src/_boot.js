@@ -253,6 +253,7 @@ if (!fs.existsSync(settingsFile)) {
         disableFeedbackAudio: false,
         clockHours: 24,
         pingAddr: "1.1.1.1",
+        offlineMode: false,
         maxmindAccountId: "",
         maxmindLicenseKey: "",
         geoipDbPath: "",

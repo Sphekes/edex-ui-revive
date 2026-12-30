@@ -685,7 +685,7 @@ async function initUI() {
 
     await _delay(200);
 
-    if (window.settings.checkForUpdates === true) {
+    if (window.settings.checkForUpdates === true && window.settings.offlineMode !== true) {
         window.updateCheck = new UpdateChecker();
     }
 
@@ -823,12 +823,18 @@ window.openSettings = async () => {
         if (i !== window.settings.monitor) monitors += `<option>${i}</option>`;
     }
 
-    let ifaces = "";
-    if (Array.isArray(nets)) {
-        nets.forEach(net => {
-            if (net.iface !== window.mods.netstat.iface) ifaces += `<option>${esc(net.iface)}</option>`;
-        });
+    const configuredIface = (typeof window.settings.iface === "string") ? window.settings.iface.trim() : "";
+    const detectedIfaceNames = Array.isArray(nets) ? nets.map(n => n && n.iface).filter(Boolean) : [];
+    let ifaces = `<option value=""${configuredIface === "" ? " selected" : ""}>(Auto)</option>`;
+    if (configuredIface !== "") {
+        const ifaceLabel = detectedIfaceNames.includes(configuredIface)
+            ? esc(configuredIface)
+            : `${esc(configuredIface)} (unavailable)`;
+        ifaces += `<option value="${esc(configuredIface)}" selected>${ifaceLabel}</option>`;
     }
+    detectedIfaceNames.forEach(name => {
+        if (name !== configuredIface) ifaces += `<option value="${esc(name)}">${esc(name)}</option>`;
+    });
 
     const envDisplay = (window.settings.env && typeof window.settings.env === "object")
         ? JSON.stringify(window.settings.env)
@@ -952,6 +958,14 @@ window.openSettings = async () => {
                         <td><input type="text" id="settingsEditor-pingAddr" value="${esc(window.settings.pingAddr || "1.1.1.1")}"></td>
                     </tr>
                     <tr>
+                        <td>offlineMode</td>
+                        <td>Disable outbound network probes, public IP lookups, update checks, and GeoIP downloads</td>
+                        <td><select id="settingsEditor-offlineMode">
+                            <option>${window.settings.offlineMode === true}</option>
+                            <option>${!(window.settings.offlineMode === true)}</option>
+                        </select></td>
+                    </tr>
+                    <tr>
                         <td>maxmindAccountId</td>
                         <td>MaxMind Account ID for GeoLite2-City downloads (stored locally only)</td>
                         <td><input type="text" id="settingsEditor-maxmindAccountId" placeholder="Optional (GeoLite2)" value="${esc(window.settings.maxmindAccountId || "")}"></td>
@@ -1000,9 +1014,8 @@ window.openSettings = async () => {
                     </tr>
                     <tr>
                         <td>iface</td>
-                        <td>Override the interface used for network monitoring</td>
+                        <td>Override the interface used for network monitoring (strictly fails offline when unavailable)</td>
                         <td><select id="settingsEditor-iface">
-                            <option>${esc(window.mods.netstat.iface || "")}</option>
                             ${ifaces}
                         </select></td>
                     </tr>
@@ -1114,6 +1127,7 @@ window.writeSettingsFile = async () => {
         audioVolume: Number(document.getElementById("settingsEditor-audioVolume").value),
         disableFeedbackAudio: (document.getElementById("settingsEditor-disableFeedbackAudio").value === "true"),
         pingAddr: document.getElementById("settingsEditor-pingAddr").value,
+        offlineMode: (document.getElementById("settingsEditor-offlineMode").value === "true"),
         maxmindAccountId: document.getElementById("settingsEditor-maxmindAccountId").value.trim(),
         maxmindLicenseKey: keyInputEl ? keyInputEl.value.trim() : "",
         clearMaxmindLicenseKey: Boolean(clearKeyEl && clearKeyEl.checked),

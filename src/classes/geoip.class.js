@@ -816,6 +816,7 @@ class GeoIPManager {
     async init(onUpdate) {
         this._ensureCacheDir();
         const meta = this._readMeta();
+        const isOfflineMode = Boolean(this.settings && this.settings.offlineMode === true);
 
         // Tier 1: MaxMind GeoLite2-City via user-supplied Account ID + License Key
         const accountId = typeof this.settings.maxmindAccountId === "string"
@@ -830,7 +831,7 @@ class GeoIPManager {
             if (meta && meta.provider === "maxmind") {
                 const cached = await this._tryOpen(maxmindPath);
                 if (cached) {
-                    if (this.now() - meta.updatedAt > this.maxmindTtlMs) {
+                    if (!isOfflineMode && (this.now() - meta.updatedAt > this.maxmindTtlMs)) {
                         this._scheduleBackgroundRefresh(
                             () => this._downloadMaxmind(accountId, licenseKey),
                             onUpdate,
@@ -840,10 +841,12 @@ class GeoIPManager {
                     return { lookup: cached, provider: "maxmind", dbPath: maxmindPath };
                 }
             }
-            try {
-                return await this._downloadMaxmind(accountId, licenseKey);
-            } catch (err) {
-                this._log("note", `NetStat: MaxMind GeoLite2 download failed (${err.message || "error"}), falling back`);
+            if (!isOfflineMode) {
+                try {
+                    return await this._downloadMaxmind(accountId, licenseKey);
+                } catch (err) {
+                    this._log("note", `NetStat: MaxMind GeoLite2 download failed (${err.message || "error"}), falling back`);
+                }
             }
         }
 
@@ -868,7 +871,7 @@ class GeoIPManager {
         const dbipPath = path.join(this.cacheDir, "dbip-city-lite.mmdb");
         const existingDbip = await this._tryOpen(dbipPath);
         if (existingDbip) {
-            if (!meta || meta.provider !== "db-ip" || (this.now() - meta.updatedAt > this.dbipTtlMs)) {
+            if (!isOfflineMode && (!meta || meta.provider !== "db-ip" || (this.now() - meta.updatedAt > this.dbipTtlMs))) {
                 this._scheduleBackgroundRefresh(() => this._downloadDbip(), onUpdate, "db-ip");
             }
             return { lookup: existingDbip, provider: "db-ip", dbPath: dbipPath };
@@ -877,21 +880,25 @@ class GeoIPManager {
         // Pre-existing cache fallback (e.g., legacy cached GeoLite2-City.mmdb) for instant startup
         const anyCached = await this._findAnyCachedMmdb();
         if (anyCached) {
-            try {
-                const stat = fs.statSync(anyCached.dbPath);
-                if (this.now() - stat.mtimeMs > this.dbipTtlMs) {
-                    this._scheduleBackgroundRefresh(() => this._downloadDbip(), onUpdate, "db-ip");
+            if (!isOfflineMode) {
+                try {
+                    const stat = fs.statSync(anyCached.dbPath);
+                    if (this.now() - stat.mtimeMs > this.dbipTtlMs) {
+                        this._scheduleBackgroundRefresh(() => this._downloadDbip(), onUpdate, "db-ip");
+                    }
+                } catch {
+                    // Skip background refresh if stat fails
                 }
-            } catch {
-                // Skip background refresh if stat fails
             }
             return anyCached;
         }
 
-        try {
-            return await this._downloadDbip();
-        } catch (err) {
-            this._log("note", `NetStat: DB-IP fallback download failed (${err.message || "error"})`);
+        if (!isOfflineMode) {
+            try {
+                return await this._downloadDbip();
+            } catch (err) {
+                this._log("note", `NetStat: DB-IP fallback download failed (${err.message || "error"})`);
+            }
         }
 
         // Tier 4: Graceful no-DB fallback

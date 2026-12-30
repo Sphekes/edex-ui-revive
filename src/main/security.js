@@ -1,5 +1,6 @@
 const fs = require("fs");
 const path = require("path");
+const net = require("net");
 const crypto = require("crypto");
 const Color = require("color");
 
@@ -42,6 +43,8 @@ const SAFE_VT_SEQUENCES = new Set([
     "\x1b[20~", "\x1b[21~", "\x1b[22~", "\x1b[23~", "\x1b[24~",
     "\x1b[H", "\x1b[F"
 ]);
+
+const PING_HOSTNAME_RE = /^[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)*$/;
 
 const ALLOWED_LOG_LEVELS = new Set([
     "info",
@@ -412,6 +415,14 @@ async function writeTextFileChecked(filePath, content, expectedMeta, opts = {}) 
     }
 }
 
+function isValidPingTarget(target) {
+    if (typeof target !== "string") return false;
+    if (target.length === 0 || target.length > 253) return false;
+    if (/[\s\x00-\x1f\x7f]/.test(target)) return false;
+    if (net.isIP(target) !== 0) return true;
+    return PING_HOSTNAME_RE.test(target);
+}
+
 function sha256Text(text) {
     return crypto.createHash("sha256").update(String(text === undefined || text === null ? "" : text), "utf8").digest("hex");
 }
@@ -671,6 +682,7 @@ module.exports = {
     isProtectedConfigPath,
     readFileBounded,
     writeTextFileChecked,
+    isValidPingTarget,
     sha256Text,
     isSafeKeyboardCmd,
     analyzeExternalKeyboard,
