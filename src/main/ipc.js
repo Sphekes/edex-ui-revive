@@ -13,14 +13,14 @@ const {
     isSafeExternalUrl,
     isSafeAssetName,
     isPathInsideDir,
-    isSameRealPath,
+    isProtectedConfigPath,
     readFileBounded,
+    writeTextFileChecked,
     isAuthorizedSender,
     sanitizeSettingsForRenderer,
     mergeSettingsPreservingSecrets,
     resolveThemePalette,
-    atomicWriteFileSync,
-    ensureStrictFileMode
+    atomicWriteFileSync
 } = require("./security.js");
 
 const MAX_PUBLIC_IP_BYTES = 64 * 1024;
@@ -577,6 +577,12 @@ function registerMainIpc(ctx) {
     });
 
     handleSecure("fs:readTextFile", async (e, filePath) => {
+        if (isProtectedConfigPath(filePath, resolvedSettingsFile)) {
+            return {
+                ok: false,
+                error: "settings.json cannot be accessed through the generic file editor; use the Settings modal instead."
+            };
+        }
         const res = await readFileBounded(filePath, MAX_TEXT_FILE_BYTES);
         if (!res.ok) {
             if (res.tooLarge) {
@@ -593,27 +599,25 @@ function registerMainIpc(ctx) {
         return {
             ok: true,
             content: res.buffer.toString("utf8"),
-            size: res.size
+            size: res.size,
+            meta: res.meta
         };
     });
 
-    handleSecure("fs:writeTextFile", async (e, filePath, content) => {
-        if (typeof filePath !== "string" || !filePath.trim() || typeof content !== "string") {
-            return { ok: false, error: "Invalid write arguments" };
-        }
-        const resolved = path.resolve(filePath);
-        try {
-            await fs.promises.writeFile(resolved, content, "utf8");
-            if (isSameRealPath(resolved, resolvedSettingsFile)) {
-                ensureStrictFileMode(resolvedSettingsFile, 0o600);
-            }
-            return { ok: true };
-        } catch (err) {
-            return { ok: false, error: err && err.message ? err.message : String(err) };
-        }
+    handleSecure("fs:writeTextFile", async (e, filePath, content, expectedMeta) => {
+        return writeTextFileChecked(filePath, content, expectedMeta, {
+            protectedPaths: [resolvedSettingsFile],
+            requireMeta: true
+        });
     });
 
     handleSecure("fs:readBinaryFile", async (e, filePath) => {
+        if (isProtectedConfigPath(filePath, resolvedSettingsFile)) {
+            return {
+                ok: false,
+                error: "settings.json cannot be accessed through the generic file reader."
+            };
+        }
         const res = await readFileBounded(filePath, MAX_PDF_FILE_BYTES);
         if (!res.ok) {
             if (res.tooLarge) {

@@ -183,13 +183,38 @@ function isSameRealPath(pathA, pathB) {
     }
 }
 
+function isProtectedConfigPath(targetPath, protectedFile) {
+    if (typeof targetPath !== "string" || typeof protectedFile !== "string") return false;
+    if (!targetPath.trim() || !protectedFile.trim()) return false;
+    if (isSameRealPath(targetPath, protectedFile)) return true;
+    try {
+        const resolvedTarget = path.resolve(targetPath);
+        const resolvedProtected = path.resolve(protectedFile);
+        const targetParent = fs.realpathSync(path.dirname(resolvedTarget));
+        const normalizedTarget = path.join(targetParent, path.basename(resolvedTarget));
+        let normalizedProtected;
+        try {
+            normalizedProtected = fs.realpathSync(resolvedProtected);
+        } catch {
+            const protParent = fs.realpathSync(path.dirname(resolvedProtected));
+            normalizedProtected = path.join(protParent, path.basename(resolvedProtected));
+        }
+        return normalizedTarget === normalizedProtected;
+    } catch {
+        return false;
+    }
+}
+
 async function readFileBounded(filePath, maxBytes) {
     if (typeof filePath !== "string" || !filePath.trim()) {
         return { ok: false, error: "Invalid file path" };
     }
     const resolved = path.resolve(filePath);
     let fh;
+    let isSymlink = false;
     try {
+        const lstat = await fs.promises.lstat(resolved);
+        isSymlink = Boolean(lstat.isSymbolicLink());
         fh = await fs.promises.open(resolved, "r");
         const stat = await fh.stat();
         if (!stat.isFile()) {
@@ -230,9 +255,120 @@ async function readFileBounded(filePath, maxBytes) {
         return {
             ok: true,
             buffer: Buffer.concat(chunks, totalBytes),
-            size: totalBytes
+            size: totalBytes,
+            meta: {
+                dev: Number(stat.dev),
+                ino: Number(stat.ino),
+                mtimeMs: stat.mtimeMs,
+                size: stat.size,
+                isSymlink
+            }
         };
     } catch (err) {
+        return { ok: false, error: err && err.message ? err.message : String(err) };
+    } finally {
+        if (fh) {
+            try { await fh.close(); } catch {}
+        }
+    }
+}
+
+async function writeTextFileChecked(filePath, content, expectedMeta, opts = {}) {
+    if (typeof filePath !== "string" || !filePath.trim() || typeof content !== "string") {
+        return { ok: false, error: "Invalid write arguments" };
+    }
+    const resolved = path.resolve(filePath);
+    const protectedPaths = Array.isArray(opts.protectedPaths) ? opts.protectedPaths : [];
+    for (const protectedPath of protectedPaths) {
+        if (isProtectedConfigPath(resolved, protectedPath)) {
+            return {
+                ok: false,
+                error: "Protected configuration file cannot be modified through the generic file editor."
+            };
+        }
+    }
+
+    const requireMeta = opts.requireMeta !== false;
+    const hasValidMeta = Boolean(
+        expectedMeta &&
+        typeof expectedMeta === "object" &&
+        Number.isFinite(Number(expectedMeta.dev)) &&
+        Number.isFinite(Number(expectedMeta.ino)) &&
+        Number.isFinite(Number(expectedMeta.mtimeMs)) &&
+        Number.isFinite(Number(expectedMeta.size))
+    );
+    if (requireMeta && !hasValidMeta) {
+        return { ok: false, conflict: true, error: "Missing file identity metadata; reopen file before saving." };
+    }
+
+    let fh;
+    try {
+        const lstat = await fs.promises.lstat(resolved);
+        if (lstat.isSymbolicLink()) {
+            return { ok: false, error: "Refused to overwrite symbolic link." };
+        }
+        if (!lstat.isFile()) {
+            return { ok: false, error: "Target is not a regular file." };
+        }
+
+        const flags = fs.constants.O_RDWR | (
+            process.platform !== "win32" && typeof fs.constants.O_NOFOLLOW === "number"
+                ? fs.constants.O_NOFOLLOW
+                : 0
+        );
+        fh = await fs.promises.open(resolved, flags);
+        const fstat = await fh.stat();
+        if (!fstat.isFile()) {
+            return { ok: false, error: "Target is not a regular file." };
+        }
+
+        if (hasValidMeta) {
+            const sameIdentity = (
+                Number(fstat.dev) === Number(expectedMeta.dev) &&
+                Number(fstat.ino) === Number(expectedMeta.ino)
+            );
+            const sameRevision = (
+                Math.abs(fstat.mtimeMs - Number(expectedMeta.mtimeMs)) < 1 &&
+                fstat.size === Number(expectedMeta.size)
+            );
+            if (!sameIdentity || !sameRevision) {
+                return {
+                    ok: false,
+                    conflict: true,
+                    error: "File was moved, replaced, or modified externally since it was opened. Save aborted."
+                };
+            }
+        }
+
+        const buf = Buffer.from(content, "utf8");
+        await fh.truncate(0);
+        let offset = 0;
+        while (offset < buf.length) {
+            const { bytesWritten } = await fh.write(buf, offset, buf.length - offset, offset);
+            if (bytesWritten <= 0) {
+                throw new Error("Short write while saving file");
+            }
+            offset += bytesWritten;
+        }
+        try {
+            await fh.sync();
+        } catch {}
+
+        const newStat = await fh.stat();
+        return {
+            ok: true,
+            meta: {
+                dev: Number(newStat.dev),
+                ino: Number(newStat.ino),
+                mtimeMs: newStat.mtimeMs,
+                size: newStat.size,
+                isSymlink: false
+            }
+        };
+    } catch (err) {
+        if (err && err.code === "ELOOP") {
+            return { ok: false, error: "Refused to overwrite symbolic link." };
+        }
         return { ok: false, error: err && err.message ? err.message : String(err) };
     } finally {
         if (fh) {
@@ -433,7 +569,9 @@ module.exports = {
     isSafeAssetName,
     isPathInsideDir,
     isSameRealPath,
+    isProtectedConfigPath,
     readFileBounded,
+    writeTextFileChecked,
     isAuthorizedSender,
     sanitizeCssColor,
     parseShellArgs,

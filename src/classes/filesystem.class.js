@@ -616,6 +616,7 @@ class FilesystemDisplay {
 
                 window.keyboard.detach();
                 const targetPath = block.path;
+                let currentFileMeta = res.meta || null;
                 const modalInst = new Modal(
                     {
                         type: "custom",
@@ -629,16 +630,23 @@ class FilesystemDisplay {
                                     const editorEl = modalEl ? modalEl.querySelector("#fileEdit") : document.getElementById("fileEdit");
                                     const statusEl = modalEl ? modalEl.querySelector("#fedit-status") : document.getElementById("fedit-status");
                                     if (!editorEl) return;
-                                    const saveRes = await window.edex.fs.writeTextFile(targetPath, editorEl.value).catch(err => ({
+                                    const saveRes = await window.edex.fs.writeTextFile(targetPath, editorEl.value, currentFileMeta).catch(err => ({
                                         ok: false,
                                         error: err && err.message ? err.message : String(err)
                                     }));
+                                    if (saveRes && saveRes.ok && saveRes.meta) {
+                                        currentFileMeta = saveRes.meta;
+                                    }
                                     if (statusEl) {
                                         statusEl.innerHTML = "";
                                         const italic = document.createElement("i");
-                                        italic.textContent = (saveRes && saveRes.ok)
-                                            ? "File saved."
-                                            : `Failed to save: ${(saveRes && saveRes.error) || "Unknown error"}`;
+                                        if (saveRes && saveRes.ok) {
+                                            italic.textContent = "File saved.";
+                                        } else if (saveRes && saveRes.conflict) {
+                                            italic.textContent = `Save conflict: ${saveRes.error || "File changed on disk."}`;
+                                        } else {
+                                            italic.textContent = `Failed to save: ${(saveRes && saveRes.error) || "Unknown error"}`;
+                                        }
                                         statusEl.appendChild(italic);
                                     }
                                 }
