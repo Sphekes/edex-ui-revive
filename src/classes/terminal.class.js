@@ -435,6 +435,100 @@ class Terminal {
             return Boolean(st && st.ok && st.foregroundIdle === true);
         };
 
+        this.handlePasteText = (text, targetTab = window.currentTerm, targetSessionId = this.sessionId) => {
+            if (this._disposed || typeof text !== "string" || text.length === 0) return false;
+            if (
+                window.currentTerm !== targetTab ||
+                !window.term || window.term[targetTab] !== this ||
+                this.sessionId !== targetSessionId
+            ) {
+                return false;
+            }
+
+            const needsConfirm = /[\r\n\x00-\x1f\x7f-\x9f]/.test(text);
+            if (!needsConfirm) {
+                this.pasteText(text);
+                return true;
+            }
+
+            const hasCtrl = /[\x00-\x09\x0b\x0c\x0e-\x1f\x7f-\x9f]/.test(text);
+            const lineCount = text.split(/\r\n|\r|\n/).length;
+            const previewRaw = text.length > 2000 ? text.slice(0, 2000) : text;
+            const previewText = typeof window._visualizeControlChars === "function"
+                ? window._visualizeControlChars(previewRaw)
+                : previewRaw;
+
+            if (window.keyboard && typeof window.keyboard.detach === "function") {
+                window.keyboard.detach();
+            }
+            let pasteConfirmed = false;
+            const modalInst = new Modal(
+                {
+                    type: "custom",
+                    title: "Confirm Multi-line / Control Paste",
+                    html: `<div class="edex_paste_confirm"></div>`,
+                    buttons: [
+                        {
+                            label: "Paste into Terminal",
+                            onClick: () => {
+                                pasteConfirmed = true;
+                                modalInst.close();
+                                if (
+                                    !this._disposed &&
+                                    window.currentTerm === targetTab &&
+                                    window.term && window.term[targetTab] === this &&
+                                    this.sessionId === targetSessionId
+                                ) {
+                                    this.term.focus();
+                                    this.pasteText(text);
+                                }
+                            }
+                        }
+                    ]
+                },
+                () => {
+                    if (window.keyboard && typeof window.keyboard.attach === "function") {
+                        window.keyboard.attach();
+                    }
+                    if (!pasteConfirmed && !this._disposed && window.currentTerm === targetTab) {
+                        this.term.focus();
+                    }
+                }
+            );
+            const host = document.querySelector(`#modal_${modalInst.id} .edex_paste_confirm`);
+            if (host) {
+                const info = document.createElement("h5");
+                info.textContent = `Clipboard contains ${lineCount} line(s), ${text.length} character(s)${hasCtrl ? ", and hidden control character(s)" : ""}. Review before pasting:`;
+                host.appendChild(info);
+                const pre = document.createElement("pre");
+                pre.className = "edex_paste_preview";
+                pre.textContent = previewText;
+                host.appendChild(pre);
+                if (text.length > 2000) {
+                    const trunc = document.createElement("p");
+                    trunc.textContent = `... preview truncated (${text.length - 2000} more characters not shown).`;
+                    host.appendChild(trunc);
+                }
+            }
+            return true;
+        };
+
+        this._onNativePaste = e => {
+            if (this._disposed) return;
+            if (!e || !e.clipboardData || typeof e.clipboardData.getData !== "function") return;
+            const text = e.clipboardData.getData("text/plain") || e.clipboardData.getData("text");
+            if (typeof text !== "string" || text.length === 0) return;
+            e.preventDefault();
+            e.stopPropagation();
+            if (typeof e.stopImmediatePropagation === "function") e.stopImmediatePropagation();
+            if (typeof window._hasOpenModal === "function" && window._hasOpenModal()) return;
+            const targetTab = window.currentTerm;
+            const targetSessionId = this.sessionId;
+            if (!window.term || window.term[targetTab] !== this) return;
+            this.handlePasteText(text, targetTab, targetSessionId);
+        };
+        parent.addEventListener("paste", this._onNativePaste, true);
+
         this.clipboard = {
             copy: () => {
                 if (!this.term.hasSelection()) return false;
@@ -463,72 +557,7 @@ class Terminal {
                 window.edex.clipboard.readText().then(text => {
                     if (typeof text !== "string" || text.length === 0) return;
                     if (!isFocusedNow()) return;
-
-                    const needsConfirm = /[\r\n\x00-\x1f\x7f-\x9f]/.test(text);
-                    if (!needsConfirm) {
-                        this.pasteText(text);
-                        return;
-                    }
-
-                    const hasCtrl = /[\x00-\x09\x0b\x0c\x0e-\x1f\x7f-\x9f]/.test(text);
-                    const lineCount = text.split(/\r\n|\r|\n/).length;
-                    const previewRaw = text.length > 2000 ? text.slice(0, 2000) : text;
-                    const previewText = typeof window._visualizeControlChars === "function"
-                        ? window._visualizeControlChars(previewRaw)
-                        : previewRaw;
-
-                    if (window.keyboard && typeof window.keyboard.detach === "function") {
-                        window.keyboard.detach();
-                    }
-                    let pasteConfirmed = false;
-                    const modalInst = new Modal(
-                        {
-                            type: "custom",
-                            title: "Confirm Multi-line / Control Paste",
-                            html: `<div class="edex_paste_confirm"></div>`,
-                            buttons: [
-                                {
-                                    label: "Paste into Terminal",
-                                    onClick: () => {
-                                        pasteConfirmed = true;
-                                        modalInst.close();
-                                        if (
-                                            !this._disposed &&
-                                            window.currentTerm === targetTab &&
-                                            window.term && window.term[targetTab] === this &&
-                                            this.sessionId === targetSessionId
-                                        ) {
-                                            this.term.focus();
-                                            this.pasteText(text);
-                                        }
-                                    }
-                                }
-                            ]
-                        },
-                        () => {
-                            if (window.keyboard && typeof window.keyboard.attach === "function") {
-                                window.keyboard.attach();
-                            }
-                            if (!pasteConfirmed && !this._disposed && window.currentTerm === targetTab) {
-                                this.term.focus();
-                            }
-                        }
-                    );
-                    const host = document.querySelector(`#modal_${modalInst.id} .edex_paste_confirm`);
-                    if (host) {
-                        const info = document.createElement("h5");
-                        info.textContent = `Clipboard contains ${lineCount} line(s), ${text.length} character(s)${hasCtrl ? ", and hidden control character(s)" : ""}. Review before pasting:`;
-                        host.appendChild(info);
-                        const pre = document.createElement("pre");
-                        pre.className = "edex_paste_preview";
-                        pre.textContent = previewText;
-                        host.appendChild(pre);
-                        if (text.length > 2000) {
-                            const trunc = document.createElement("p");
-                            trunc.textContent = `... preview truncated (${text.length - 2000} more characters not shown).`;
-                            host.appendChild(trunc);
-                        }
-                    }
+                    this.handlePasteText(text, targetTab, targetSessionId);
                 }).catch(err => {
                     console.warn("Clipboard read failed:", err);
                 });
@@ -541,6 +570,10 @@ class Terminal {
         this.dispose = () => {
             if (this._disposed) return;
             this._disposed = true;
+            if (this._onNativePaste) {
+                parent.removeEventListener("paste", this._onNativePaste, true);
+                this._onNativePaste = null;
+            }
             if (typeof this._unsubData === "function") this._unsubData();
             if (typeof this._unsubMeta === "function") this._unsubMeta();
             if (typeof this._unsubExit === "function") this._unsubExit();
