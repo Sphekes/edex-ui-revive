@@ -10,11 +10,41 @@ const { pipeline } = require("stream/promises");
 const DEFAULT_MAXMIND_URL = "https://download.maxmind.com/geoip/databases/GeoLite2-City/download?suffix=tar.gz";
 const DEFAULT_DBIP_BASE_URL = "https://download.db-ip.com/free";
 const DEFAULT_TIMEOUT_MS = 15000;
+const DEFAULT_TOTAL_TIMEOUT_MS = 120 * 1000;
 const DEFAULT_MAXMIND_TTL_MS = 7 * 86400 * 1000;
 const DEFAULT_DBIP_TTL_MS = 30 * 86400 * 1000;
+const DEFAULT_MAX_COMPRESSED_BYTES = 200 * 1024 * 1024;
 const DEFAULT_MAX_DECOMPRESSED_BYTES = 512 * 1024 * 1024;
+const DEFAULT_MAX_DATABASE_BYTES = 512 * 1024 * 1024;
+const DEFAULT_MAXMIND_ALLOWED_HOSTS = [
+    "download.maxmind.com",
+    ".maxmind.com",
+    ".r2.cloudflarestorage.com",
+    ".s3.amazonaws.com"
+];
+const DEFAULT_DBIP_ALLOWED_HOSTS = [
+    "download.db-ip.com",
+    ".db-ip.com"
+];
 const MAX_REDIRECTS = 5;
 const MAX_HEADER_PAYLOAD_BYTES = 64 * 1024;
+
+function isAllowedHost(hostname, allowedHosts) {
+    if (typeof hostname !== "string" || !hostname) return false;
+    if (!Array.isArray(allowedHosts) || allowedHosts.length === 0) return false;
+    const host = hostname.toLowerCase();
+    for (const rawEntry of allowedHosts) {
+        if (typeof rawEntry !== "string" || !rawEntry.trim()) continue;
+        const entry = rawEntry.trim().toLowerCase();
+        if (entry.startsWith(".")) {
+            const bare = entry.slice(1);
+            if (host === bare || host.endsWith(entry)) return true;
+        } else if (host === entry) {
+            return true;
+        }
+    }
+    return false;
+}
 
 function getDefaultSystemPaths() {
     switch (process.platform) {
@@ -124,11 +154,49 @@ class GeoIPManager {
         this.maxmindUrl = options.maxmindUrl || DEFAULT_MAXMIND_URL;
         this.dbipBaseUrl = (options.dbipBaseUrl || DEFAULT_DBIP_BASE_URL).replace(/\/+$/, "");
         this.timeoutMs = Number.isFinite(options.timeoutMs) ? options.timeoutMs : DEFAULT_TIMEOUT_MS;
+        this.totalTimeoutMs = Number.isFinite(options.totalTimeoutMs) && options.totalTimeoutMs > 0
+            ? options.totalTimeoutMs
+            : DEFAULT_TOTAL_TIMEOUT_MS;
         this.maxmindTtlMs = Number.isFinite(options.maxmindTtlMs) ? options.maxmindTtlMs : DEFAULT_MAXMIND_TTL_MS;
         this.dbipTtlMs = Number.isFinite(options.dbipTtlMs) ? options.dbipTtlMs : DEFAULT_DBIP_TTL_MS;
+        this.maxCompressedBytes = Number.isFinite(options.maxCompressedBytes) && options.maxCompressedBytes > 0
+            ? options.maxCompressedBytes
+            : DEFAULT_MAX_COMPRESSED_BYTES;
         this.maxDecompressedBytes = Number.isFinite(options.maxDecompressedBytes) && options.maxDecompressedBytes > 0
             ? options.maxDecompressedBytes
             : DEFAULT_MAX_DECOMPRESSED_BYTES;
+        this.maxDatabaseBytes = Number.isFinite(options.maxDatabaseBytes) && options.maxDatabaseBytes > 0
+            ? options.maxDatabaseBytes
+            : DEFAULT_MAX_DATABASE_BYTES;
+
+        if (Array.isArray(options.maxmindAllowedHosts)) {
+            this.maxmindAllowedHosts = options.maxmindAllowedHosts;
+        } else if (options.maxmindUrl) {
+            try {
+                this.maxmindAllowedHosts = [new URL(options.maxmindUrl).hostname];
+            } catch {
+                this.maxmindAllowedHosts = [];
+            }
+        } else {
+            this.maxmindAllowedHosts = DEFAULT_MAXMIND_ALLOWED_HOSTS;
+        }
+
+        if (Array.isArray(options.dbipAllowedHosts)) {
+            this.dbipAllowedHosts = options.dbipAllowedHosts;
+        } else if (options.dbipBaseUrl) {
+            try {
+                this.dbipAllowedHosts = [new URL(options.dbipBaseUrl).hostname];
+            } catch {
+                this.dbipAllowedHosts = [];
+            }
+        } else {
+            this.dbipAllowedHosts = DEFAULT_DBIP_ALLOWED_HOSTS;
+        }
+
+        this.requireHttps = typeof options.requireHttps === "boolean"
+            ? options.requireHttps
+            : !(options.maxmindUrl && /^http:\/\/(127\.0\.0\.1|localhost|\[::1\])(?::|\/|$)/i.test(options.maxmindUrl))
+                && !(options.dbipBaseUrl && /^http:\/\/(127\.0\.0\.1|localhost|\[::1\])(?::|\/|$)/i.test(options.dbipBaseUrl));
         this.now = typeof options.now === "function" ? options.now : () => Date.now();
         this.metaPath = path.join(this.cacheDir, "geoip-meta.json");
         this._bgRefreshing = false;
@@ -210,6 +278,9 @@ class GeoIPManager {
         if (!stat.isFile() || stat.size <= 0) {
             throw new Error("Database file empty");
         }
+        if (stat.size > this.maxDatabaseBytes) {
+            throw new Error("Database file exceeds size limit");
+        }
         const reader = await this._getMaxmind().open(filePath);
         if (!reader || typeof reader.get !== "function") {
             throw new Error("Invalid database reader");
@@ -251,8 +322,49 @@ class GeoIPManager {
         return `${finalPath}.${process.pid}.${this.now()}.tmp`;
     }
 
-    _requestStream(urlStr, headers = {}, redirectsLeft = MAX_REDIRECTS) {
+    _wrapWithDownloadGuards(readableStream, deadline) {
+        const maxCompressed = this.maxCompressedBytes;
+        let receivedBytes = 0;
+        const limiter = new Transform({
+            transform(chunk, enc, cb) {
+                receivedBytes += chunk.length;
+                if (receivedBytes > maxCompressed) {
+                    cb(new Error("Compressed GeoIP download exceeds size limit"));
+                    return;
+                }
+                cb(null, chunk);
+            }
+        });
+        const remainingMs = Math.max(1, deadline - Date.now());
+        const timer = setTimeout(() => {
+            const err = new Error("GeoIP download timed out");
+            limiter.destroy(err);
+            try { readableStream.destroy(err); } catch {}
+        }, remainingMs);
+        if (typeof timer.unref === "function") timer.unref();
+
+        const clearDeadline = () => clearTimeout(timer);
+        limiter.once("close", clearDeadline);
+        limiter.once("end", clearDeadline);
+        limiter.once("error", clearDeadline);
+        readableStream.on("error", err => {
+            limiter.destroy(err);
+        });
+        readableStream.pipe(limiter);
+        return limiter;
+    }
+
+    _requestStream(urlStr, headers = {}, redirectsLeft = MAX_REDIRECTS, reqCtx = {}) {
         return new Promise((resolve, reject) => {
+            const requireHttps = reqCtx.requireHttps !== undefined ? Boolean(reqCtx.requireHttps) : this.requireHttps;
+            const allowedHosts = reqCtx.allowedHosts;
+            const deadline = Number.isFinite(reqCtx.deadline) ? reqCtx.deadline : (Date.now() + this.totalTimeoutMs);
+            const remainingMs = deadline - Date.now();
+            if (remainingMs <= 0) {
+                reject(new Error("GeoIP download timed out"));
+                return;
+            }
+
             let currentUrl;
             try {
                 currentUrl = new URL(urlStr);
@@ -260,13 +372,23 @@ class GeoIPManager {
                 reject(new Error("Invalid URL"));
                 return;
             }
-            if (currentUrl.protocol !== "https:" && currentUrl.protocol !== "http:") {
+            if (requireHttps) {
+                if (currentUrl.protocol !== "https:") {
+                    reject(new Error("GeoIP downloads require HTTPS"));
+                    return;
+                }
+            } else if (currentUrl.protocol !== "https:" && currentUrl.protocol !== "http:") {
                 reject(new Error("Unsupported protocol"));
+                return;
+            }
+            if (Array.isArray(allowedHosts) && !isAllowedHost(currentUrl.hostname, allowedHosts)) {
+                reject(new Error("Disallowed GeoIP download host"));
                 return;
             }
 
             const client = currentUrl.protocol === "https:" ? https : http;
             const reqHeaders = Object.assign({ "User-Agent": "eDEX-UI GeoIPManager" }, headers);
+            const maxCompressed = this.maxCompressedBytes;
             let settled = false;
 
             const fail = err => {
@@ -298,10 +420,22 @@ class GeoIPManager {
                         fail(new Error("Refused HTTPS to HTTP redirect downgrade"));
                         return;
                     }
+                    if (requireHttps && nextUrl.protocol !== "https:") {
+                        fail(new Error("GeoIP downloads require HTTPS"));
+                        return;
+                    }
+                    if (Array.isArray(allowedHosts) && !isAllowedHost(nextUrl.hostname, allowedHosts)) {
+                        fail(new Error("Disallowed GeoIP download host"));
+                        return;
+                    }
                     const nextHeaders = (nextUrl.origin !== currentUrl.origin || nextUrl.hostname !== currentUrl.hostname)
                         ? stripAuthHeaders(headers)
                         : Object.assign({}, headers);
-                    this._requestStream(nextUrl.toString(), nextHeaders, redirectsLeft - 1).then(
+                    this._requestStream(nextUrl.toString(), nextHeaders, redirectsLeft - 1, {
+                        requireHttps,
+                        allowedHosts,
+                        deadline
+                    }).then(
                         stream => {
                             if (!settled) {
                                 settled = true;
@@ -321,14 +455,25 @@ class GeoIPManager {
                     return;
                 }
 
+                const contentLenRaw = res.headers && res.headers["content-length"];
+                if (contentLenRaw !== undefined) {
+                    const contentLen = Number(contentLenRaw);
+                    if (Number.isFinite(contentLen) && contentLen > maxCompressed) {
+                        res.resume();
+                        req.destroy();
+                        fail(new Error("Compressed GeoIP download exceeds size limit"));
+                        return;
+                    }
+                }
+
                 settled = true;
                 res.on("close", () => {
                     if (!req.destroyed) req.destroy();
                 });
-                resolve(res);
+                resolve(this._wrapWithDownloadGuards(res, deadline));
             });
 
-            req.setTimeout(this.timeoutMs, () => {
+            req.setTimeout(Math.max(1, Math.min(this.timeoutMs, remainingMs)), () => {
                 req.destroy();
                 fail(new Error("Request timeout"));
             });
@@ -576,9 +721,17 @@ class GeoIPManager {
         const finalPath = path.join(this.cacheDir, "GeoLite2-City.mmdb");
         const tmpPath = this._makeTempPath(finalPath);
         const token = Buffer.from(`${accountId}:${licenseKey}`, "utf8").toString("base64");
-        const stream = await this._requestStream(this.maxmindUrl, {
-            Authorization: `Basic ${token}`
-        });
+        const deadline = Date.now() + this.totalTimeoutMs;
+        const stream = await this._requestStream(
+            this.maxmindUrl,
+            { Authorization: `Basic ${token}` },
+            MAX_REDIRECTS,
+            {
+                requireHttps: this.requireHttps,
+                allowedHosts: this.maxmindAllowedHosts,
+                deadline
+            }
+        );
         await this._extractMmdbFromTarGz(stream, tmpPath);
         const lookup = await this._validateAndInstall(tmpPath, finalPath);
         this._writeMeta("maxmind", "GeoLite2-City.mmdb");
@@ -588,16 +741,25 @@ class GeoIPManager {
     async _downloadDbip() {
         const finalPath = path.join(this.cacheDir, "dbip-city-lite.mmdb");
         const baseDate = new Date(this.now());
+        const deadline = Date.now() + this.totalTimeoutMs;
         let lastErr = new Error("DB-IP unavailable");
 
         for (let offset = 0; offset < 3; offset++) {
+            if (Date.now() >= deadline) {
+                lastErr = new Error("GeoIP download timed out");
+                break;
+            }
             const d = new Date(Date.UTC(baseDate.getUTCFullYear(), baseDate.getUTCMonth() - offset, 1));
             const yyyy = String(d.getUTCFullYear());
             const mm = String(d.getUTCMonth() + 1).padStart(2, "0");
             const url = `${this.dbipBaseUrl}/dbip-city-lite-${yyyy}-${mm}.mmdb.gz`;
             const tmpPath = this._makeTempPath(finalPath);
             try {
-                const stream = await this._requestStream(url);
+                const stream = await this._requestStream(url, {}, MAX_REDIRECTS, {
+                    requireHttps: this.requireHttps,
+                    allowedHosts: this.dbipAllowedHosts,
+                    deadline
+                });
                 await this._extractMmdbFromGz(stream, tmpPath);
                 const lookup = await this._validateAndInstall(tmpPath, finalPath);
                 this._writeMeta("db-ip", "dbip-city-lite.mmdb");
@@ -746,7 +908,13 @@ module.exports = {
     GeoIPManager,
     DEFAULT_MAXMIND_URL,
     DEFAULT_DBIP_BASE_URL,
+    DEFAULT_TOTAL_TIMEOUT_MS,
+    DEFAULT_MAX_COMPRESSED_BYTES,
     DEFAULT_MAX_DECOMPRESSED_BYTES,
+    DEFAULT_MAX_DATABASE_BYTES,
+    DEFAULT_MAXMIND_ALLOWED_HOSTS,
+    DEFAULT_DBIP_ALLOWED_HOSTS,
+    isAllowedHost,
     parsePaxPath,
     expandHome,
     getDefaultSystemPaths
