@@ -379,6 +379,8 @@ async function writeTextFileChecked(filePath, content, expectedMeta, opts = {}) 
     }
 
     let fh;
+    let writeStarted = false;
+    let originalBuf = null;
     try {
         const lstat = await fs.promises.lstat(resolved);
         if (lstat.isSymbolicLink()) {
@@ -430,8 +432,21 @@ async function writeTextFileChecked(filePath, content, expectedMeta, opts = {}) 
             }
         }
 
+        if (fstat.size === 0) {
+            originalBuf = Buffer.alloc(0);
+        } else if (fstat.size > 0 && fstat.size <= MAX_TEXT_FILE_BYTES) {
+            const snapshot = Buffer.allocUnsafe(fstat.size);
+            let readPos = 0;
+            while (readPos < fstat.size) {
+                const { bytesRead } = await fh.read(snapshot, readPos, fstat.size - readPos, readPos);
+                if (bytesRead <= 0) break;
+                readPos += bytesRead;
+            }
+            originalBuf = readPos < fstat.size ? snapshot.subarray(0, readPos) : snapshot;
+        }
+
         const buf = Buffer.from(content, "utf8");
-        await fh.truncate(0);
+        writeStarted = true;
         let offset = 0;
         while (offset < buf.length) {
             const { bytesWritten } = await fh.write(buf, offset, buf.length - offset, offset);
@@ -440,9 +455,10 @@ async function writeTextFileChecked(filePath, content, expectedMeta, opts = {}) 
             }
             offset += bytesWritten;
         }
-        try {
-            await fh.sync();
-        } catch {}
+        if (buf.length < fstat.size) {
+            await fh.truncate(buf.length);
+        }
+        await fh.sync();
 
         const newStat = await fh.stat();
         return {
@@ -456,6 +472,25 @@ async function writeTextFileChecked(filePath, content, expectedMeta, opts = {}) 
             }
         };
     } catch (err) {
+        if (writeStarted && fh && originalBuf !== null) {
+            try {
+                let restoreOffset = 0;
+                while (restoreOffset < originalBuf.length) {
+                    const { bytesWritten } = await fh.write(
+                        originalBuf,
+                        restoreOffset,
+                        originalBuf.length - restoreOffset,
+                        restoreOffset
+                    );
+                    if (bytesWritten <= 0) break;
+                    restoreOffset += bytesWritten;
+                }
+                await fh.truncate(originalBuf.length);
+                await fh.sync();
+            } catch {
+                // Best-effort rollback only; surface original write/sync error below
+            }
+        }
         if (err && err.code === "ELOOP") {
             return { ok: false, error: "Refused to overwrite symbolic link." };
         }
