@@ -44,9 +44,8 @@ source=(
   'edex-ui.sh'
   'edex-ui.desktop'
 )
-# Replace 'SKIP' with the real release tarball checksum after tagging v3.0.0 on GitHub.
 sha256sums=(
-  'SKIP'
+  '96105bbac86264a13da596ecfa0147bd2eba1151577b8929e618bc36861aed98'
   '3ad88479875c42b55325c70bdd281522b1361c689e883d2afb72fbf46fe27d47'
   '7fe6d4ab2ddaa4f1127a524e4104e043baa4cc77c9bc94cc52aa9b51c93fa51e'
 )
