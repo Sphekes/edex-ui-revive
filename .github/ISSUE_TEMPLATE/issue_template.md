@@ -1,38 +1,35 @@
 ---
 name: Bug report
-about: Something's broken or screaming error messages at you? Let's fix it.
+about: Report a bug or unexpected behavior in eDEX-UI Revive
 title: ''
-labels: investigation
+labels: bug
 
 ---
 
 <!--
-  The following (lightweight) template is made to avoid recurring questions in new bug reports
-  and to facilitate problem diagnosis. You are free to ignore it, but filling it correctly will
-  help a lot. Either way, thanks for taking the time to write a report.
-  Checked checkbox should look like this: [x]
+  Please include enough details so the issue can be reproduced.
+  Check boxes with [x] where applicable.
 -->
 
+## Environment
 
-## Technical information
-**Using version:**
- - [ ] `master` (running from GitHub-published source code, currently `v2.2.8-pre`)
- - [ ] `latest` (latest release, currently `v2.2.7`)
- - [ ] `vX.X.X` (specify other version)
+**Version:**
+- [ ] Latest release (`v3.0.0` or newer)
+- [ ] `main` branch (running from source)
+- [ ] Other version:
 
-**Running on:**
- - [ ] Linux
- - [ ] Windows
- - [ ] macOS
+**Operating system:**
+- [ ] Linux — Distro / DE: ________ · Display server: [ ] Wayland / [ ] X11
+- [ ] Windows — Version: ________
+- [ ] macOS — Version / Arch (`arm64` / `x64`): ________
 
-**How comfortable you are with your system and/or IT in general:**
- - [ ] I'm kind of lost, honestly
- - [ ] I know what's up, I could help you run some commands or checks
- - [ ] My machine is fully under my control, tell me what you need
- - [ ] I attended [Defcon](https://defcon.org) last year
+**Install method:**
+- [ ] Prebuilt release (`AppImage` / `deb` / `rpm` / `exe` / `dmg`)
+- [ ] Arch `PKGBUILD`
+- [ ] From source (`npm start`)
 
 ---
 
 ## Problem
 
-(Write your report here. Screenshots and step-by-step instructions can help a lot!)
+Describe what happened, what you expected, and steps to reproduce. Screenshots or console logs are very helpful.
