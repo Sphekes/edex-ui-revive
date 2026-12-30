@@ -137,6 +137,10 @@ class Keyboard {
                         // The enter key is divided in two dom elements, so we bind their animations here
 
                         key.onmousedown = e => {
+                            // Focus active terminal before pressKey so focus-gated shortcuts (e.g. PASTE) work on virtual keyboard
+                            if (window.keyboard && window.keyboard.linkedToTerm && window.term && window.term[window.currentTerm]) {
+                                window.term[window.currentTerm].term.focus();
+                            }
                             this.pressKey(key);
                             key.holdTimeout = setTimeout(() => {
                                 key.holdInterval = setInterval(() => {
@@ -148,8 +152,6 @@ class Keyboard {
                                 key.setAttribute("class", "keyboard_key active keyboard_enter");
                             });
 
-                            // Keep focus on the terminal
-                            if (window.keyboard.linkedToTerm) window.term[window.currentTerm].term.focus();
                             if (this.container.dataset.passwordMode == "false")
                                 window.audioManager.granted.play();
                             e.preventDefault();
@@ -181,6 +183,9 @@ class Keyboard {
                                     this.container.dataset.isAltOn = "true";
                                 }
                             } else {
+                                if (window.keyboard && window.keyboard.linkedToTerm && window.term && window.term[window.currentTerm]) {
+                                    window.term[window.currentTerm].term.focus();
+                                }
                                 key.holdTimeout = setTimeout(() => {
                                     key.holdInterval = setInterval(() => {
                                         this.pressKey(key);
@@ -189,8 +194,6 @@ class Keyboard {
                                 this.pressKey(key);
                             }
 
-                            // Keep focus on the terminal
-                            if (window.keyboard.linkedToTerm) window.term[window.currentTerm].term.focus();
                             if(this.container.dataset.passwordMode == "false")
                                 window.audioManager.stdin.play();
                             e.preventDefault();
@@ -395,8 +398,9 @@ class Keyboard {
         if (this.container.dataset.isShiftOn === "true") shortcutsCat += "Shift";
 
         let shortcutsTriggered = false;
+        const canRunShortcuts = Boolean(this.linkedToTerm) && !(typeof window._hasOpenModal === "function" && window._hasOpenModal());
 
-        if (shortcutsCat.length > 1) {
+        if (canRunShortcuts && shortcutsCat.length > 1) {
             this._shortcuts[shortcutsCat].forEach(cut => {
                 if (!cut.enabled) return;
         

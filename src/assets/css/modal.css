@@ -118,6 +118,21 @@ div.modal_popup table th, div.modal_popup table td {
     padding: 0.3vh;
 }
 
+pre.edex_paste_preview {
+    max-height: 30vh;
+    max-width: 65vw;
+    overflow: auto;
+    white-space: pre-wrap;
+    word-break: break-all;
+    padding: 1vh;
+    margin: 1vh 0;
+    border: 0.15vh solid rgba(var(--color_r), var(--color_g), var(--color_b), 0.5);
+    background: rgba(0, 0, 0, 0.45);
+    font-family: var(--font_mono), monospace;
+    font-size: 1.5vh;
+    color: rgb(var(--color_r), var(--color_g), var(--color_b));
+}
+
 div.modal_popup table th {
     font-size: 2vh;
     background: rgba(var(--color_r), var(--color_g), var(--color_b), 0.6);

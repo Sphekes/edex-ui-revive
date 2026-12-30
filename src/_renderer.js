@@ -25,6 +25,35 @@ window._escapeShellArg = arg => {
     }
     return "'" + str.replace(/'/g, "'\\''") + "'";
 };
+window._visualizeControlChars = str => String(str === undefined || str === null ? "" : str).replace(/[\x00-\x1f\x7f-\x9f]/g, ch => {
+    if (ch === "\n") return "↵\n";
+    if (ch === "\r") return "␍";
+    if (ch === "\t") return "⇥";
+    if (ch === "\x1b") return "<ESC>";
+    return "<0x" + ch.charCodeAt(0).toString(16).toUpperCase().padStart(2, "0") + ">";
+});
+
+window._isEditableNonTerminalElement = el => {
+    if (!el || el.nodeType !== 1) return false;
+    if (el.classList && el.classList.contains("xterm-helper-textarea")) return false;
+    const tag = el.tagName;
+    return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || Boolean(el.isContentEditable);
+};
+
+window._hasOpenModal = () => Boolean(document.querySelector(".modal_popup")) || Boolean(window.modals && Object.keys(window.modals).length > 0);
+
+window._isActiveTerminalFocused = expectedTermIndex => {
+    if (window._hasOpenModal()) return false;
+    if (window.keyboard && window.keyboard.linkedToTerm === false) return false;
+    if (expectedTermIndex !== undefined && window.currentTerm !== expectedTermIndex) return false;
+    const term = window.term && window.term[window.currentTerm];
+    if (!term || term._disposed) return false;
+    const active = document.activeElement;
+    if (window._isEditableNonTerminalElement(active)) return false;
+    const container = document.getElementById("terminal" + window.currentTerm);
+    return Boolean(container && active && container.contains(active));
+};
+
 window._encodePathURI = uri => {
     return encodeURI(uri).replace(/#/g, "%23");
 };
@@ -1145,9 +1174,11 @@ window.openShortcutsHelp = () => {
 window.useAppShortcut = action => {
     switch (action) {
         case "COPY":
+            if (!window._isActiveTerminalFocused()) return false;
             window.term[window.currentTerm].clipboard.copy();
             return true;
         case "PASTE":
+            if (!window._isActiveTerminalFocused()) return false;
             window.term[window.currentTerm].clipboard.paste();
             return true;
         case "NEXT_TAB":
@@ -1333,6 +1364,19 @@ window.registerKeyboardShortcuts = () => {
     window._parsedShortcuts = parsed;
 };
 
+const TERMINAL_SCOPED_ACTIONS = new Set([
+    "COPY",
+    "PASTE",
+    "NEXT_TAB",
+    "PREVIOUS_TAB",
+    "TAB_1",
+    "TAB_2",
+    "TAB_3",
+    "TAB_4",
+    "TAB_5",
+    "FUZZY_SEARCH"
+]);
+
 if (!window._shortcutHandlerAttached) {
     window._shortcutHandlerAttached = true;
     window.addEventListener("keydown", e => {
@@ -1347,6 +1391,11 @@ if (!window._shortcutHandlerAttached) {
         }
         for (const entry of window._parsedShortcuts) {
             if (!matchShortcut(e, entry.spec)) continue;
+            if (entry.type === "shell" || entry.action === "COPY" || entry.action === "PASTE") {
+                if (!window._isActiveTerminalFocused()) return;
+            } else if (entry.type === "app" && TERMINAL_SCOPED_ACTIONS.has(entry.action)) {
+                if (window._hasOpenModal() || window._isEditableNonTerminalElement(document.activeElement)) return;
+            }
             e.preventDefault();
             e.stopPropagation();
             if (entry.type === "app") {

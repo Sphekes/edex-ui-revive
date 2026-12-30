@@ -359,6 +359,16 @@ class Terminal {
             }
         };
 
+        this.pasteText = text => {
+            if (!this._disposed && typeof text === "string" && text.length > 0) {
+                if (typeof this.term.paste === "function") {
+                    this.term.paste(text);
+                } else {
+                    window.edex.terminal.input(this.sessionId, text);
+                }
+            }
+        };
+
         this.clipboard = {
             copy: () => {
                 if (!this.term.hasSelection()) return false;
@@ -372,14 +382,92 @@ class Terminal {
                 return true;
             },
             paste: () => {
+                if (this._disposed) return false;
+                const targetTab = window.currentTerm;
+                const targetSessionId = this.sessionId;
+                const isFocusedNow = () => (
+                    !this._disposed &&
+                    window.currentTerm === targetTab &&
+                    window.term && window.term[targetTab] === this &&
+                    this.sessionId === targetSessionId &&
+                    (typeof window._isActiveTerminalFocused !== "function" || window._isActiveTerminalFocused(targetTab))
+                );
+                if (!isFocusedNow()) return false;
+
                 window.edex.clipboard.readText().then(text => {
-                    if (typeof text === "string" && text.length > 0) {
-                        this.write(text);
+                    if (typeof text !== "string" || text.length === 0) return;
+                    if (!isFocusedNow()) return;
+
+                    const needsConfirm = /[\r\n\x00-\x1f\x7f-\x9f]/.test(text);
+                    if (!needsConfirm) {
+                        this.pasteText(text);
+                        return;
+                    }
+
+                    const hasCtrl = /[\x00-\x09\x0b\x0c\x0e-\x1f\x7f-\x9f]/.test(text);
+                    const lineCount = text.split(/\r\n|\r|\n/).length;
+                    const previewRaw = text.length > 2000 ? text.slice(0, 2000) : text;
+                    const previewText = typeof window._visualizeControlChars === "function"
+                        ? window._visualizeControlChars(previewRaw)
+                        : previewRaw;
+
+                    if (window.keyboard && typeof window.keyboard.detach === "function") {
+                        window.keyboard.detach();
+                    }
+                    let pasteConfirmed = false;
+                    const modalInst = new Modal(
+                        {
+                            type: "custom",
+                            title: "Confirm Multi-line / Control Paste",
+                            html: `<div class="edex_paste_confirm"></div>`,
+                            buttons: [
+                                {
+                                    label: "Paste into Terminal",
+                                    onClick: () => {
+                                        pasteConfirmed = true;
+                                        modalInst.close();
+                                        if (
+                                            !this._disposed &&
+                                            window.currentTerm === targetTab &&
+                                            window.term && window.term[targetTab] === this &&
+                                            this.sessionId === targetSessionId
+                                        ) {
+                                            this.term.focus();
+                                            this.pasteText(text);
+                                        }
+                                    }
+                                }
+                            ]
+                        },
+                        () => {
+                            if (window.keyboard && typeof window.keyboard.attach === "function") {
+                                window.keyboard.attach();
+                            }
+                            if (!pasteConfirmed && !this._disposed && window.currentTerm === targetTab) {
+                                this.term.focus();
+                            }
+                        }
+                    );
+                    const host = document.querySelector(`#modal_${modalInst.id} .edex_paste_confirm`);
+                    if (host) {
+                        const info = document.createElement("h5");
+                        info.textContent = `Clipboard contains ${lineCount} line(s), ${text.length} character(s)${hasCtrl ? ", and hidden control character(s)" : ""}. Review before pasting:`;
+                        host.appendChild(info);
+                        const pre = document.createElement("pre");
+                        pre.className = "edex_paste_preview";
+                        pre.textContent = previewText;
+                        host.appendChild(pre);
+                        if (text.length > 2000) {
+                            const trunc = document.createElement("p");
+                            trunc.textContent = `... preview truncated (${text.length - 2000} more characters not shown).`;
+                            host.appendChild(trunc);
+                        }
                     }
                 }).catch(err => {
                     console.warn("Clipboard read failed:", err);
                 });
                 this.clipboard.didCopy = false;
+                return true;
             },
             didCopy: false
         };
