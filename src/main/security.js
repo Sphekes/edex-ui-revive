@@ -1,8 +1,10 @@
 const fs = require("fs");
+const path = require("path");
 const Color = require("color");
 
 const MAX_TEXT_FILE_BYTES = 2 * 1024 * 1024;
 const MAX_PDF_FILE_BYTES = 100 * 1024 * 1024;
+const READ_CHUNK_BYTES = 64 * 1024;
 
 const ALLOWED_LOG_LEVELS = new Set([
     "info",
@@ -147,6 +149,84 @@ function parseShellArgs(raw) {
         args.push(current);
     }
     return args;
+}
+
+function isPathInsideDir(targetPath, baseDir) {
+    if (typeof targetPath !== "string" || typeof baseDir !== "string") return false;
+    try {
+        const realBase = fs.realpathSync(baseDir);
+        const realTarget = fs.realpathSync(targetPath);
+        return realTarget === realBase || realTarget.startsWith(realBase + path.sep);
+    } catch {
+        return false;
+    }
+}
+
+function isSameRealPath(pathA, pathB) {
+    if (typeof pathA !== "string" || typeof pathB !== "string") return false;
+    try {
+        return fs.realpathSync(pathA) === fs.realpathSync(pathB);
+    } catch {
+        return path.resolve(pathA) === path.resolve(pathB);
+    }
+}
+
+async function readFileBounded(filePath, maxBytes) {
+    if (typeof filePath !== "string" || !filePath.trim()) {
+        return { ok: false, error: "Invalid file path" };
+    }
+    const resolved = path.resolve(filePath);
+    let fh;
+    try {
+        fh = await fs.promises.open(resolved, "r");
+        const stat = await fh.stat();
+        if (!stat.isFile()) {
+            return { ok: false, error: "Target is not a regular file" };
+        }
+        if (stat.size > maxBytes) {
+            return {
+                ok: false,
+                tooLarge: true,
+                size: stat.size,
+                maxBytes,
+                error: `File exceeds limit (${Math.round(maxBytes / (1024 * 1024))} MB).`
+            };
+        }
+
+        const chunks = [];
+        let totalBytes = 0;
+        const scratch = Buffer.allocUnsafe(READ_CHUNK_BYTES);
+
+        while (true) {
+            const remaining = maxBytes - totalBytes;
+            const toRead = Math.min(READ_CHUNK_BYTES, remaining + 1);
+            const { bytesRead } = await fh.read(scratch, 0, toRead, null);
+            if (bytesRead === 0) break;
+            totalBytes += bytesRead;
+            if (totalBytes > maxBytes) {
+                return {
+                    ok: false,
+                    tooLarge: true,
+                    size: totalBytes,
+                    maxBytes,
+                    error: `File exceeds limit (${Math.round(maxBytes / (1024 * 1024))} MB).`
+                };
+            }
+            chunks.push(Buffer.from(scratch.subarray(0, bytesRead)));
+        }
+
+        return {
+            ok: true,
+            buffer: Buffer.concat(chunks, totalBytes),
+            size: totalBytes
+        };
+    } catch (err) {
+        return { ok: false, error: err && err.message ? err.message : String(err) };
+    } finally {
+        if (fh) {
+            try { await fh.close(); } catch {}
+        }
+    }
 }
 
 function isAuthorizedSender(event, expectedUiUrl) {
@@ -316,6 +396,9 @@ module.exports = {
     SI_ALLOWED_METHODS,
     isSafeExternalUrl,
     isSafeAssetName,
+    isPathInsideDir,
+    isSameRealPath,
+    readFileBounded,
     isAuthorizedSender,
     parseShellArgs,
     sanitizeSettingsForRenderer,

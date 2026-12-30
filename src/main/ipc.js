@@ -11,6 +11,9 @@ const {
     MAX_PDF_FILE_BYTES,
     isSafeExternalUrl,
     isSafeAssetName,
+    isPathInsideDir,
+    isSameRealPath,
+    readFileBounded,
     isAuthorizedSender,
     sanitizeSettingsForRenderer,
     mergeSettingsPreservingSecrets,
@@ -379,7 +382,7 @@ function registerMainIpc(ctx) {
         const fileName = fontName.toLowerCase().replace(/ /g, "_") + ".woff2";
         if (!isSafeAssetName(fileName)) return null;
         const fullPath = path.join(fontsDir, fileName);
-        if (!fs.existsSync(fullPath)) return null;
+        if (!fs.existsSync(fullPath) || !isPathInsideDir(fullPath, fontsDir)) return null;
         return pathToFileURL(fullPath).href;
     };
 
@@ -388,7 +391,7 @@ function registerMainIpc(ctx) {
             throw new Error("Invalid theme name");
         }
         const themePath = path.join(themesDir, `${themeName}.json`);
-        if (!fs.existsSync(themePath)) {
+        if (!fs.existsSync(themePath) || !isPathInsideDir(themePath, themesDir)) {
             throw new Error(`Theme not found: ${themeName}`);
         }
         const theme = JSON.parse(fs.readFileSync(themePath, "utf8"));
@@ -406,7 +409,7 @@ function registerMainIpc(ctx) {
             throw new Error("Invalid keyboard layout name");
         }
         const kbPath = path.join(keyboardsDir, `${kbName}.json`);
-        if (!fs.existsSync(kbPath)) {
+        if (!fs.existsSync(kbPath) || !isPathInsideDir(kbPath, keyboardsDir)) {
             throw new Error(`Keyboard layout not found: ${kbName}`);
         }
         return JSON.parse(fs.readFileSync(kbPath, "utf8"));
@@ -572,29 +575,24 @@ function registerMainIpc(ctx) {
     });
 
     handleSecure("fs:readTextFile", async (e, filePath) => {
-        if (typeof filePath !== "string" || !filePath.trim()) {
-            return { ok: false, error: "Invalid file path" };
-        }
-        const resolved = path.resolve(filePath);
-        try {
-            const stat = await fs.promises.stat(resolved);
-            if (!stat.isFile()) {
-                return { ok: false, error: "Target is not a regular file" };
-            }
-            if (stat.size > MAX_TEXT_FILE_BYTES) {
+        const res = await readFileBounded(filePath, MAX_TEXT_FILE_BYTES);
+        if (!res.ok) {
+            if (res.tooLarge) {
                 return {
                     ok: false,
                     tooLarge: true,
-                    size: stat.size,
+                    size: res.size,
                     maxBytes: MAX_TEXT_FILE_BYTES,
                     error: `File exceeds built-in editor limit (${Math.round(MAX_TEXT_FILE_BYTES / (1024 * 1024))} MB).`
                 };
             }
-            const content = await fs.promises.readFile(resolved, "utf8");
-            return { ok: true, content, size: stat.size };
-        } catch (err) {
-            return { ok: false, error: err && err.message ? err.message : String(err) };
+            return res;
         }
+        return {
+            ok: true,
+            content: res.buffer.toString("utf8"),
+            size: res.size
+        };
     });
 
     handleSecure("fs:writeTextFile", async (e, filePath, content) => {
@@ -604,8 +602,8 @@ function registerMainIpc(ctx) {
         const resolved = path.resolve(filePath);
         try {
             await fs.promises.writeFile(resolved, content, "utf8");
-            if (resolved === resolvedSettingsFile) {
-                ensureStrictFileMode(resolved, 0o600);
+            if (isSameRealPath(resolved, resolvedSettingsFile)) {
+                ensureStrictFileMode(resolvedSettingsFile, 0o600);
             }
             return { ok: true };
         } catch (err) {
@@ -614,33 +612,24 @@ function registerMainIpc(ctx) {
     });
 
     handleSecure("fs:readBinaryFile", async (e, filePath) => {
-        if (typeof filePath !== "string" || !filePath.trim()) {
-            return { ok: false, error: "Invalid file path" };
-        }
-        const resolved = path.resolve(filePath);
-        try {
-            const stat = await fs.promises.stat(resolved);
-            if (!stat.isFile()) {
-                return { ok: false, error: "Target is not a regular file" };
-            }
-            if (stat.size > MAX_PDF_FILE_BYTES) {
+        const res = await readFileBounded(filePath, MAX_PDF_FILE_BYTES);
+        if (!res.ok) {
+            if (res.tooLarge) {
                 return {
                     ok: false,
                     tooLarge: true,
-                    size: stat.size,
+                    size: res.size,
                     maxBytes: MAX_PDF_FILE_BYTES,
                     error: `File exceeds preview limit (${Math.round(MAX_PDF_FILE_BYTES / (1024 * 1024))} MB).`
                 };
             }
-            const buf = await fs.promises.readFile(resolved);
-            return {
-                ok: true,
-                data: new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength),
-                size: stat.size
-            };
-        } catch (err) {
-            return { ok: false, error: err && err.message ? err.message : String(err) };
+            return res;
         }
+        return {
+            ok: true,
+            data: new Uint8Array(res.buffer.buffer, res.buffer.byteOffset, res.buffer.byteLength),
+            size: res.size
+        };
     });
 
     handleSecure("fs:getMimeInfo", (e, filePathOrName) => {
