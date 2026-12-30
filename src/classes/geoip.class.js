@@ -587,6 +587,8 @@ class GeoIPManager {
                 resolve(this._wrapWithDownloadGuards(res, deadline));
             });
 
+            if (settled) return;
+
             deadlineTimer = setTimeout(() => {
                 const err = this._makeAbortError("GEOIP_TIMEOUT", "GeoIP download timed out");
                 try { req.destroy(err); } catch {}
@@ -610,18 +612,22 @@ class GeoIPManager {
                 this.signal.addEventListener("abort", onAbort, { once: true });
             }
 
-            req.setTimeout(Math.max(1, Math.min(this.timeoutMs, remainingMs)), () => {
-                req.destroy();
-                fail(new Error("Request timeout"));
-            });
+            if (typeof req.setTimeout === "function") {
+                req.setTimeout(Math.max(1, Math.min(this.timeoutMs, remainingMs)), () => {
+                    try { req.destroy(); } catch {}
+                    fail(new Error("Request timeout"));
+                });
+            }
 
-            req.on("error", err => {
-                if (err && err.nonRetryable) {
-                    fail(err);
-                    return;
-                }
-                fail(new Error(err && err.code ? `Network error (${err.code})` : "Network error"));
-            });
+            if (typeof req.on === "function") {
+                req.on("error", err => {
+                    if (err && err.nonRetryable) {
+                        fail(err);
+                        return;
+                    }
+                    fail(new Error(err && err.code ? `Network error (${err.code})` : "Network error"));
+                });
+            }
         });
     }
 
