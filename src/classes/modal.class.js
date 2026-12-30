@@ -138,9 +138,6 @@ class Modal {
             btn.textContent = b.label;
             if (typeof b.onClick === "function") {
                 btn.addEventListener("click", () => b.onClick(this));
-            } else if (typeof b.action === "string" && b.action.length > 0) {
-                // Legacy transition attribute for callers migrated in M3-C (removed in M3-C)
-                btn.setAttribute("onclick", b.action);
             }
             buttonsRow.appendChild(btn);
         });
