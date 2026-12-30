@@ -155,6 +155,7 @@
     "brace-expansion@1": "1.1.22",
     "minimatch@9": "11.0.31",
     "minimatch@10": "11.0.31",
+    "node-gyp@12": "13.2.0",
     "semver@7": "7.8.6",
     "tar@7": "8.2.3"
   }
