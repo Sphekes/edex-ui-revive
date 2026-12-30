@@ -275,18 +275,13 @@ class Terminal {
 
         this._inputDisposable = this.term.onData(data => {
             if (!this._disposed) {
-                if (typeof data === "string") {
-                    if (/[\r\n\x03\x04\x15\x0c]/.test(data)) {
-                        this._hasUnsentInput = false;
-                    } else if (data === "\x1b[A" || data === "\x1bOA" || /[\x20-\x7e\u00a0-\uffff]/.test(data)) {
-                        this._hasUnsentInput = true;
-                    }
-                }
+                this._recordInputActivity(data);
                 window.edex.terminal.input(this.sessionId, data);
             }
         });
         this._binaryDisposable = this.term.onBinary(data => {
             if (!this._disposed) {
+                this._inputVersion += 1;
                 window.edex.terminal.input(this.sessionId, data);
             }
         });
@@ -355,17 +350,69 @@ class Terminal {
         };
 
         this._hasUnsentInput = false;
+        this._inputVersion = 0;
+
+        this._recordInputActivity = data => {
+            if (typeof data !== "string" || data.length === 0) return;
+            this._inputVersion += 1;
+            let lastTerm = -1;
+            for (let i = data.length - 1; i >= 0; i--) {
+                const ch = data[i];
+                if (ch === "\r" || ch === "\n" || ch === "\x03" || ch === "\x04" || ch === "\x15") {
+                    lastTerm = i;
+                    break;
+                }
+            }
+            const tail = lastTerm >= 0 ? data.slice(lastTerm + 1) : data;
+            if (lastTerm >= 0) {
+                this._hasUnsentInput = false;
+            }
+            if (
+                tail.length > 0 && (
+                    tail.includes("\x1b[A") ||
+                    tail.includes("\x1bOA") ||
+                    tail.includes("\x1b[B") ||
+                    tail.includes("\x1bOB") ||
+                    tail.includes("\x12") ||
+                    /[\t\x20-\x7e\u00a0-\uffff]/.test(tail)
+                )
+            ) {
+                this._hasUnsentInput = true;
+            }
+        };
+
+        this.getAutoCdGuardSnapshot = () => ({
+            tabIndex: window.currentTerm,
+            term: this,
+            sessionId: this.sessionId,
+            inputVersion: this._inputVersion
+        });
+
+        this._matchesAutoCdGuard = snapshot => {
+            if (this._disposed || !snapshot) return false;
+            if (this.term && this.term.buffer && this.term.buffer.active && this.term.buffer.active.type === "alternate") {
+                return false;
+            }
+            if (this._hasUnsentInput) return false;
+            if (window.currentTerm !== snapshot.tabIndex) return false;
+            if (!window.term || window.term[snapshot.tabIndex] !== snapshot.term || snapshot.term !== this) return false;
+            if (this.sessionId !== snapshot.sessionId) return false;
+            if (this._inputVersion !== snapshot.inputVersion) return false;
+            return true;
+        };
 
         this.write = cmd => {
             if (!this._disposed) {
+                this._recordInputActivity(cmd);
                 window.edex.terminal.input(this.sessionId, cmd);
             }
         };
 
         this.writelr = cmd => {
             if (!this._disposed) {
-                this._hasUnsentInput = false;
-                window.edex.terminal.input(this.sessionId, cmd + "\r");
+                const payload = String(cmd) + "\r";
+                this._recordInputActivity(payload);
+                window.edex.terminal.input(this.sessionId, payload);
             }
         };
 
@@ -374,18 +421,17 @@ class Terminal {
                 if (typeof this.term.paste === "function") {
                     this.term.paste(text);
                 } else {
+                    this._recordInputActivity(text);
                     window.edex.terminal.input(this.sessionId, text);
                 }
             }
         };
 
-        this.isReadyForAutoCd = async () => {
-            if (this._disposed) return false;
-            if (this.term && this.term.buffer && this.term.buffer.active && this.term.buffer.active.type === "alternate") {
-                return false;
-            }
-            if (this._hasUnsentInput) return false;
+        this.isReadyForAutoCd = async snapshot => {
+            const guard = snapshot || this.getAutoCdGuardSnapshot();
+            if (!this._matchesAutoCdGuard(guard)) return false;
             const st = await window.edex.terminal.getState(this.sessionId).catch(() => null);
+            if (!this._matchesAutoCdGuard(guard)) return false;
             return Boolean(st && st.ok && st.foregroundIdle === true);
         };
 

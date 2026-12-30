@@ -278,6 +278,44 @@ class FilesystemDisplay {
             if (headerP) headerP.textContent = label;
         };
 
+        this._tryAutoCdOrBrowse = async (term, cmdToSend, browseFallbackFn) => {
+            if (!term || typeof term.isReadyForAutoCd !== "function") {
+                this._setFsHeaderMode("FILESYSTEM (TERMINAL BUSY - BROWSE ONLY)");
+                browseFallbackFn();
+                return false;
+            }
+            const snapshot = typeof term.getAutoCdGuardSnapshot === "function"
+                ? term.getAutoCdGuardSnapshot()
+                : {
+                    tabIndex: window.currentTerm,
+                    term,
+                    sessionId: term.sessionId,
+                    inputVersion: term._inputVersion
+                };
+            const idle = await term.isReadyForAutoCd(snapshot);
+            if (
+                window.currentTerm !== snapshot.tabIndex ||
+                !window.term || window.term[snapshot.tabIndex] !== snapshot.term ||
+                term._disposed ||
+                term.sessionId !== snapshot.sessionId
+            ) {
+                return false;
+            }
+            if (
+                !idle ||
+                term._hasUnsentInput ||
+                term._inputVersion !== snapshot.inputVersion ||
+                (term.term && term.term.buffer && term.term.buffer.active && term.term.buffer.active.type === "alternate")
+            ) {
+                this._setFsHeaderMode("FILESYSTEM (TERMINAL BUSY - BROWSE ONLY)");
+                browseFallbackFn();
+                return false;
+            }
+            this._setFsHeaderMode("FILESYSTEM");
+            term.writelr(cmdToSend);
+            return true;
+        };
+
         this._handleEntryClick = async (entry, rawType, isMediaType) => {
             if (rawType === "system") return;
 
@@ -287,24 +325,16 @@ class FilesystemDisplay {
             }
 
             if (rawType === "up") {
-                if (!this._noTracking) {
-                    const term = window.term && window.term[window.currentTerm];
-                    const idle = term && typeof term.isReadyForAutoCd === "function"
-                        ? await term.isReadyForAutoCd()
-                        : false;
-                    if (idle) {
-                        this._setFsHeaderMode("FILESYSTEM");
-                        term.writelr("cd ..");
-                    } else {
-                        this._setFsHeaderMode("FILESYSTEM (TERMINAL BUSY - BROWSE ONLY)");
-                        window.edex.fs.resolvePath(this.dirpath, "..").then(parentDir => {
-                            if (parentDir) this.readFS(parentDir);
-                        }).catch(() => {});
-                    }
-                } else {
+                const browseParent = () => {
                     window.edex.fs.resolvePath(this.dirpath, "..").then(parentDir => {
                         if (parentDir) this.readFS(parentDir);
                     }).catch(() => {});
+                };
+                if (!this._noTracking) {
+                    const term = window.term && window.term[window.currentTerm];
+                    await this._tryAutoCdOrBrowse(term, "cd ..", browseParent);
+                } else {
+                    browseParent();
                 }
                 return;
             }
@@ -359,16 +389,11 @@ class FilesystemDisplay {
                         this.readFS(entry.path);
                         return;
                     }
-                    const idle = term && typeof term.isReadyForAutoCd === "function"
-                        ? await term.isReadyForAutoCd()
-                        : false;
-                    if (idle) {
-                        this._setFsHeaderMode("FILESYSTEM");
-                        term.writelr("cd -- " + window._escapeShellArg(entry.name));
-                    } else {
-                        this._setFsHeaderMode("FILESYSTEM (TERMINAL BUSY - BROWSE ONLY)");
-                        this.readFS(entry.path);
-                    }
+                    await this._tryAutoCdOrBrowse(
+                        term,
+                        "cd -- " + window._escapeShellArg(entry.name),
+                        () => this.readFS(entry.path)
+                    );
                 } else if (rawType === "disk" || rawType === "rom" || rawType === "usb") {
                     const targetDiskPath = String(entry.path || "");
                     if (typeof window._hasTerminalControlChars === "function" && window._hasTerminalControlChars(targetDiskPath)) {
@@ -376,23 +401,19 @@ class FilesystemDisplay {
                         this.readFS(targetDiskPath);
                         return;
                     }
-                    const idle = term && typeof term.isReadyForAutoCd === "function"
-                        ? await term.isReadyForAutoCd()
-                        : false;
-                    if (!idle) {
-                        this._setFsHeaderMode("FILESYSTEM (TERMINAL BUSY - BROWSE ONLY)");
-                        this.readFS(targetDiskPath);
-                    } else if (this._platform === "win32") {
+                    if (this._platform === "win32") {
                         const drive = targetDiskPath.replace(/\\/g, "");
                         if (/^[A-Za-z]:$/.test(drive)) {
-                            this._setFsHeaderMode("FILESYSTEM");
-                            term.writelr(drive);
+                            await this._tryAutoCdOrBrowse(term, drive, () => this.readFS(targetDiskPath));
                         } else {
                             this.readFS(targetDiskPath);
                         }
                     } else {
-                        this._setFsHeaderMode("FILESYSTEM");
-                        term.writelr("cd -- " + window._escapeShellArg(targetDiskPath));
+                        await this._tryAutoCdOrBrowse(
+                            term,
+                            "cd -- " + window._escapeShellArg(targetDiskPath),
+                            () => this.readFS(targetDiskPath)
+                        );
                     }
                 } else if (entry.path) {
                     this._insertPathToTerminal(entry.path);
