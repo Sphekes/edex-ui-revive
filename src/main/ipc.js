@@ -1182,7 +1182,7 @@ function registerMainIpc(ctx) {
             const reqOpts = {
                 protocol: "https:",
                 host: "api.github.com",
-                path: "/repos/GitSquared/edex-ui/releases/latest",
+                path: "/repos/Sphekes/edex-ui-revive/releases/latest",
                 agent: netHttpsAgent,
                 headers: {
                     "User-Agent": "eDEX-UI UpdateChecker"
@@ -1228,9 +1228,9 @@ function registerMainIpc(ctx) {
                             signale.info("UpdateChecker: Running an unreleased, development version.");
                             finish({ ok: true, status: "dev", current, latestTag: tagName });
                         } else {
-                            const safeUrl = (isSafeExternalUrl(htmlUrl) && htmlUrl.startsWith("https://github.com/"))
+                            const safeUrl = (isSafeExternalUrl(htmlUrl) && htmlUrl.startsWith("https://github.com/Sphekes/edex-ui-revive/"))
                                 ? htmlUrl
-                                : "https://github.com/GitSquared/edex-ui/releases";
+                                : "https://github.com/Sphekes/edex-ui-revive/releases";
                             signale.info(`UpdateChecker: New version ${tagName} available.`);
                             finish({
                                 ok: true,

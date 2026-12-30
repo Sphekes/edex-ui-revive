@@ -2,21 +2,26 @@
   <br>
   <img alt="Logo" src="media/logo.png">
   <br><br>
-  <a href="https://lgtm.com/projects/g/GitSquared/edex-ui/context:javascript"><img alt="undefined" src="https://img.shields.io/lgtm/grade/javascript/g/GitSquared/edex-ui.svg?logo=lgtm&logoWidth=18"/></a>
+  <a href="https://github.com/Sphekes/edex-ui-revive/releases/latest"><img alt="Release" src="https://img.shields.io/github/release/Sphekes/edex-ui-revive.svg?style=popout"></a>
+  <a href="https://github.com/Sphekes/edex-ui-revive/blob/main/LICENSE"><img alt="License" src="https://img.shields.io/github/license/Sphekes/edex-ui-revive.svg?style=popout"></a>
   <br>
-  <a href="https://github.com/GitSquared/edex-ui/releases/latest"><img alt="undefined" src="https://img.shields.io/github/release/GitSquared/edex-ui.svg?style=popout"></a>
-  <a href="#featured-in"><img alt="undefined" src="https://img.shields.io/github/downloads/GitSquared/edex-ui/total.svg?style=popout"></a>
-  <a href="https://github.com/GitSquared/edex-ui/blob/master/LICENSE"><img alt="undefined" src="https://img.shields.io/github/license/GitSquared/edex-ui.svg?style=popout"></a>
+  <a href="https://github.com/Sphekes/edex-ui-revive/releases/latest" target="_blank"><img alt="Windows" src="https://badgen.net/badge/Download/Windows/?color=blue&icon=windows&label"></a>
+  <a href="https://github.com/Sphekes/edex-ui-revive/releases/latest" target="_blank"><img alt="macOS" src="https://badgen.net/badge/Download/macOS/?color=grey&icon=apple&label"></a>
+  <a href="https://github.com/Sphekes/edex-ui-revive/releases/latest" target="_blank"><img alt="Linux x64" src="https://badgen.net/badge/Download/Linux64/?color=orange&icon=terminal&label"></a>
+  <a href="https://github.com/Sphekes/edex-ui-revive/releases/latest" target="_blank"><img alt="Linux arm64" src="https://badgen.net/badge/Download/LinuxArm64/?color=orange&icon=terminal&label"></a>
+  <a href="packaging/arch/PKGBUILD" target="_blank"><img alt="Arch PKGBUILD" src="https://badgen.net/badge/Arch/PKGBUILD/cyan"></a>
   <br>
-  <a href="https://github.com/GitSquared/edex-ui/releases/download/v2.2.8/eDEX-UI-Windows.exe" target="_blank"><img alt="undefined" src="https://badgen.net/badge/Download/Windows/?color=blue&icon=windows&label"></a>
-  <a href="https://github.com/GitSquared/edex-ui/releases/download/v2.2.8/eDEX-UI-macOS.dmg" target="_blank"><img alt="undefined" src="https://badgen.net/badge/Download/macOS/?color=grey&icon=apple&label"></a>
-  <a href="https://github.com/GitSquared/edex-ui/releases/download/v2.2.8/eDEX-UI-Linux-x86_64.AppImage" target="_blank"><img alt="undefined" src="https://badgen.net/badge/Download/Linux64/?color=orange&icon=terminal&label"></a>
-  <a href="https://github.com/GitSquared/edex-ui/releases/download/v2.2.8/eDEX-UI-Linux-arm64-AppImage" target="_blank"><img alt="undefined" src="https://badgen.net/badge/Download/LinuxArm64/?color=orange&icon=terminal&label"></a>
-  <a href="https://aur.archlinux.org/packages/edex-ui" target="_blank"><img alt="undefined" src="https://badgen.net/badge/AUR/Package/cyan"></a>
-  <br>
-  <a href="https://github.com/GitSquared/edex-ui/releases/tag/v2.2.8"><strong><i>(Project archived oct. 18th 2021)</i></strong></a>
+  <strong><i>eDEX-UI Revive v3.0.0 — Maintained continuation of <a href="https://github.com/GitSquared/edex-ui">GitSquared/edex-ui</a> (originally archived Oct. 18th, 2021)</i></strong>
   <br><br><br>
 </p>
+
+> **Continuation & Attribution:** `edex-ui-revive` continues the archived [GitSquared/edex-ui](https://github.com/GitSquared/edex-ui) (`v2.2.8`, `GPL-3.0`) while preserving its full Git history, original themes/keyboards/audio/assets, and copyright notices for Gabriel 'Squared' SAILLARD.
+>
+> **What's New in 3.0.0:**
+> - **Electron 45 & Native Wayland / IME:** Upgraded to Electron 45.8.2 with native Ozone/Wayland support, working CJK IME input, fractional scaling, Nerd Font/ligature fallback chain, `F11` window/fullscreen memory, and multi-instance isolation.
+> - **Zero-Port IPC Terminal & Strict Isolation:** Removed the legacy local WebSocket server (`ws`) and `@electron/remote`; terminal PTY traffic now uses Electron IPC under `contextIsolation: true`, `nodeIntegration: false`, `sandbox: true`, and strict `script-src 'self'` CSP, with main-process authorization and hardened file/PDF/network guardrails.
+> - **4-Tier GeoIP & Background Throttling:** Replaced defunct `geolite2-redist` with a 4-tier engine (optional MaxMind Account ID/License Key, custom/system `.mmdb`, DB-IP City Lite fallback, graceful offline degradation), strict bound-interface & `offlineMode` enforcement, and pause/resume throttling when minimized/hidden.
+> - **Modern Packaging & CI:** Updated `electron-builder` targets (Linux `x64`/`arm64` `AppImage`/`deb`/`rpm` + in-repo [Arch Linux `PKGBUILD`](packaging/arch/README.md), Windows `x64` `nsis`/`portable`, macOS `arm64`/`x64` `dmg`) and GitHub Actions (Node 24, `main`, native `arm64`). Update checking defaults to **off**.
 
 eDEX-UI is a fullscreen, cross-platform terminal emulator and system monitor that looks and feels like a sci-fi computer interface.
 
@@ -76,11 +81,11 @@ _Editing eDEX-UI source code with `nvim` on eDEX-UI 2.2 with the custom [`horizo
 
 ## Q&A
 #### How do I get it?
-Click on the little badges under the eDEX logo at the top of this page, or go to the [Releases](https://github.com/GitSquared/edex-ui/releases) tab, or download it through [one of the available repositories](https://repology.org/project/edex-ui/versions) (Homebrew, AUR...).
+Click on the little badges under the eDEX logo at the top of this page, or go to the [Releases](https://github.com/Sphekes/edex-ui-revive/releases) tab (on Arch Linux, see [`packaging/arch/README.md`](packaging/arch/README.md)).
 
 Public release binaries are unsigned ([why](https://gaby.dev/posts/code-signing)). On Linux, you will need to `chmod +x` the AppImage file in order to run it.
 #### I have a problem!
-Search through the [Issues](https://github.com/GitSquared/edex-ui/issues) to see if yours has already been reported. If you're confident it hasn't been reported yet, feel free to open up a new one. If you see your issue and it's been closed, it probably means that the fix for it will ship in the next version, and you'll have to wait a bit.
+Search through the [Issues](https://github.com/Sphekes/edex-ui-revive/issues) to see if yours has already been reported. If you're confident it hasn't been reported yet, feel free to open up a new one. If you see your issue and it's been closed, it probably means that the fix for it will ship in the next version, and you'll have to wait a bit.
 #### Can you disable the keyboard/the filesystem display?
 You can't disable them (yet) but you can hide them. See the `tron-notype` theme.
 #### Why is the file browser saying that "Tracking Failed"? (Windows only)
@@ -89,7 +94,7 @@ Sadly, this is technically impossible to do on Windows right now, so the file br
 #### Can this run on a Raspberry Pi / ARM device?
 We provide prebuilt arm64 builds. For other platforms, see [this issue comment](https://github.com/GitSquared/edex-ui/issues/313#issuecomment-443465345), and the thread on issue [#818](https://github.com/GitSquared/edex-ui/issues/818).
 #### Is this repo actively maintained?
-No, after a 3 years run, this project has been archived. See the [announcement](https://github.com/GitSquared/edex-ui/releases/tag/v2.2.8).
+The original `GitSquared/edex-ui` repository was archived on Oct. 18th, 2021 (see the [original announcement](https://github.com/GitSquared/edex-ui/releases/tag/v2.2.8)). `Sphekes/edex-ui-revive` is an independent modernized continuation starting at `v3.0.0`.
 #### How did you make this?
 Glad you're interested! See [#272](https://github.com/GitSquared/edex-ui/issues/272).
 #### This is so cool.
@@ -143,7 +148,7 @@ Note: Due to native modules, you can only build targets for the host OS you are 
 The script will minify the source code, recompile native dependencies and create distributable assets in the `dist` folder.
 
 #### Getting the bleeding edge
-If you're interested in running the latest in-development version but don't want to compile source code yourself, you can can get pre-built nightly binaries on [GitHub Actions](https://github.com/GitSquared/edex-ui/actions): click the latest commits, and download the artifacts bundle for your OS.
+If you're interested in running the latest in-development version but don't want to compile source code yourself, you can get pre-built nightly artifacts on [GitHub Actions](https://github.com/Sphekes/edex-ui-revive/actions): click the latest workflow run on `main`, and download the artifacts bundle for your OS.
 
 ## Credits
 eDEX-UI's source code was primarily written by me, [Squared](https://github.com/GitSquared). If you want to get in touch with me or find other projects I'm involved in, check out [my website](https://gaby.dev).
@@ -163,4 +168,4 @@ Huge thanks to [Rob "Arscan" Scanlon](https://github.com/arscan) for making the 
 
 ## Licensing
 
-Licensed under the [GPLv3.0](https://github.com/GitSquared/edex-ui/blob/master/LICENSE).
+Licensed under the [GPLv3.0](https://github.com/Sphekes/edex-ui-revive/blob/main/LICENSE).
