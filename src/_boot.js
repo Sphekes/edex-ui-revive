@@ -34,6 +34,15 @@ const url = require("url");
 const fs = require("fs");
 const which = require("which");
 const Terminal = require("./classes/terminal.class.js").Terminal;
+const {
+    ALLOWED_LOG_LEVELS,
+    isSafeExternalUrl,
+    parseShellArgs,
+    mergeSettingsPreservingSecrets,
+    atomicWriteFileSync,
+    ensureStrictFileMode
+} = require("./main/security.js");
+const { registerMainIpc } = require("./main/ipc.js");
 
 function sweepDeadSessionDirs() {
     try {
@@ -83,21 +92,6 @@ function cleanupSecondarySession() {
 app.on("quit", cleanupSecondarySession);
 process.on("exit", cleanupSecondarySession);
 
-function atomicWriteFileSync(targetPath, data, encoding) {
-    const tmpPath = `${targetPath}.${process.pid}.${Date.now()}.tmp`;
-    try {
-        if (typeof encoding === "string") {
-            fs.writeFileSync(tmpPath, data, encoding);
-        } else {
-            fs.writeFileSync(tmpPath, data);
-        }
-        fs.renameSync(tmpPath, targetPath);
-    } catch (err) {
-        try { fs.unlinkSync(tmpPath); } catch {}
-        throw err;
-    }
-}
-
 function readJsonSafe(filePath, fallback) {
     try {
         if (!fs.existsSync(filePath)) return fallback;
@@ -143,25 +137,21 @@ function normalizeWindowState(raw) {
 }
 
 let currentSettings = null;
+let multithread = null;
+let mainIpcHandle = null;
+
+// Legacy transition bridge (removed in M3-D)
 ipc.on("settings:updated", (e, updated) => {
     if (updated && typeof updated === "object") {
-        currentSettings = updated;
+        currentSettings = mergeSettingsPreservingSecrets(currentSettings, updated);
     }
 });
 
 ipc.on("log", (e, type, content) => {
-    signale[type](content);
-});
-
-ipc.handle("clipboard:readText", async () => {
-    const text = await clipboard.readText();
-    return typeof text === "string" ? text : "";
-});
-
-ipc.handle("clipboard:writeText", async (e, text) => {
-    if (typeof text !== "string") return false;
-    await clipboard.writeText(text);
-    return true;
+    const level = (typeof type === "string" && ALLOWED_LOG_LEVELS.has(type)) ? type : "info";
+    if (typeof signale[level] === "function") {
+        signale[level](content);
+    }
 });
 
 var win, tty, extraTtys;
@@ -194,7 +184,7 @@ try {
 } catch(e) {
     signale.info(`Base config dir is ${electron.app.getPath("userData")}`);
 }
-// Create default settings file
+// Create default settings file (strict 0600 permissions on POSIX)
 if (!fs.existsSync(settingsFile)) {
     atomicWriteFileSync(settingsFile, JSON.stringify({
         shell: (process.platform === "win32") ? "powershell.exe" : "bash",
@@ -225,8 +215,10 @@ if (!fs.existsSync(settingsFile)) {
         fsListView: false,
         experimentalGlobeFeatures: false,
         experimentalFeatures: false
-    }, "", 4), "utf-8");
+    }, "", 4), { encoding: "utf-8", mode: 0o600 });
     signale.info(`Default settings written to ${settingsFile}`);
+} else {
+    ensureStrictFileMode(settingsFile, 0o600);
 }
 // Create default shortcuts file
 if (!fs.existsSync(shortcutsFile)) {
@@ -315,6 +307,7 @@ function createWindow(settings) {
         backgroundColor: '#000000',
         webPreferences: {
             devTools: true,
+            preload: path.join(__dirname, "preload.js"),
             contextIsolation: false,
             backgroundThrottling: true,
             webSecurity: true,
@@ -349,8 +342,19 @@ function createWindow(settings) {
     require("@electron/remote/main").enable(win.webContents);
 
     const emitWinVisibility = hidden => {
+        const isHidden = Boolean(hidden);
+        if (tty && typeof tty.setPaused === "function") {
+            tty.setPaused(isHidden);
+        }
+        if (extraTtys) {
+            Object.keys(extraTtys).forEach(key => {
+                if (extraTtys[key] && typeof extraTtys[key].setPaused === "function") {
+                    extraTtys[key].setPaused(isHidden);
+                }
+            });
+        }
         if (win && !win.isDestroyed() && win.webContents && !win.webContents.isDestroyed()) {
-            win.webContents.send("window:visibility", { hidden: Boolean(hidden) });
+            win.webContents.send("window:visibility", { hidden: isHidden });
         }
     };
     win.on("minimize", () => emitWinVisibility(true));
@@ -474,7 +478,7 @@ app.on('ready', async () => {
     tty = new Terminal({
         role: "server",
         shell: settings.shell,
-        params: settings.shellArgs || '',
+        params: parseShellArgs(settings.shellArgs),
         cwd: settings.cwd,
         env: cleanEnv,
         sessionId: 0
@@ -499,9 +503,7 @@ app.on('ready', async () => {
 
     // Support for multithreaded systeminformation calls
     signale.pending("Starting multithreaded calls controller...");
-    require("./_multithread.js");
-
-    createWindow(settings);
+    multithread = require("./_multithread.js");
 
     // Support for more terminals, used for creating tabs (currently limited to 4 extra terms)
     extraTtys = {
@@ -511,7 +513,7 @@ app.on('ready', async () => {
         4: null
     };
 
-    ipc.on("ttyspawn", (e, arg) => {
+    const spawnExtraTty = () => {
         let sessionId = null;
         Object.keys(extraTtys).forEach(key => {
             if (extraTtys[key] === null && sessionId === null) {
@@ -522,47 +524,90 @@ app.on('ready', async () => {
 
         if (sessionId === null) {
             signale.error("TTY spawn denied (Reason: exceeded max TTYs number)");
-            e.sender.send("ttyspawn-reply", "ERROR: max number of ttys reached");
-        } else {
-            signale.pending(`Creating new TTY session #${sessionId} (IPC)`);
-            let term = new Terminal({
-                role: "server",
-                shell: settings.shell,
-                params: settings.shellArgs || '',
-                cwd: tty.tty._cwd || settings.cwd,
-                env: cleanEnv,
-                sessionId
-            });
-            signale.success(`New terminal back-end initialized for session #${sessionId}`);
-            term.onclosed = (code, signal) => {
-                term.ondisconnected = () => {};
-                signale.complete(`TTY session #${sessionId} exited`, code, signal);
-                extraTtys[sessionId] = null;
-                term = null;
-            };
-            term.onopened = pid => {
-                signale.success(`TTY session #${sessionId} connected to frontend (process PID ${pid})`);
-            };
-            term.onresized = () => {};
-            term.ondisconnected = () => {
-                term.onclosed = () => {};
-                term.close();
-                extraTtys[sessionId] = null;
-                term = null;
-            };
-
-            extraTtys[sessionId] = term;
-            e.sender.send("ttyspawn-reply", "SUCCESS: "+sessionId);
+            return { ok: false, error: "max number of ttys reached" };
         }
-    });
+
+        signale.pending(`Creating new TTY session #${sessionId} (IPC)`);
+        const activeSettings = currentSettings || settings;
+        let term = new Terminal({
+            role: "server",
+            shell: settings.shell,
+            params: parseShellArgs(activeSettings.shellArgs),
+            cwd: tty.tty._cwd || settings.cwd,
+            env: cleanEnv,
+            sessionId
+        });
+        signale.success(`New terminal back-end initialized for session #${sessionId}`);
+        term.onclosed = (code, signal) => {
+            term.ondisconnected = () => {};
+            signale.complete(`TTY session #${sessionId} exited`, code, signal);
+            extraTtys[sessionId] = null;
+            term = null;
+        };
+        term.onopened = pid => {
+            signale.success(`TTY session #${sessionId} connected to frontend (process PID ${pid})`);
+        };
+        term.onresized = () => {};
+        term.ondisconnected = () => {
+            term.onclosed = () => {};
+            term.close();
+            extraTtys[sessionId] = null;
+            term = null;
+        };
+
+        extraTtys[sessionId] = term;
+        return { ok: true, sessionId };
+    };
 
     // Backend support for theme and keyboard hotswitch
     let themeOverride = null;
     let kbOverride = null;
-    ipc.on("getThemeOverride", (e, arg) => {
+
+    currentSettings = settings;
+    mainIpcHandle = registerMainIpc({
+        app,
+        BrowserWindow,
+        clipboard,
+        shell,
+        screen: electron.screen,
+        ipc,
+        signale,
+        rootDir: __dirname,
+        userDataDir: electron.app.getPath("userData"),
+        settingsFile,
+        shortcutsFile,
+        lastWindowStateFile,
+        themesDir,
+        keyboardsDir: kblayoutsDir,
+        fontsDir,
+        isWayland,
+        getWin: () => win,
+        getSettings: () => currentSettings || settings,
+        setSettings: updated => { currentSettings = updated; },
+        getThemeOverride: () => themeOverride,
+        setThemeOverride: val => { themeOverride = val; },
+        getKbOverride: () => kbOverride,
+        setKbOverride: val => { kbOverride = val; },
+        spawnExtraTty,
+        callSi: multithread.callSi
+    });
+
+    createWindow(settings);
+
+    // Legacy transition bridges (removed in M3-D)
+    ipc.on("ttyspawn", e => {
+        const res = spawnExtraTty();
+        if (res.ok) {
+            e.sender.send("ttyspawn-reply", "SUCCESS: " + res.sessionId);
+        } else {
+            e.sender.send("ttyspawn-reply", "ERROR: " + res.error);
+        }
+    });
+
+    ipc.on("getThemeOverride", e => {
         e.sender.send("getThemeOverride", themeOverride);
     });
-    ipc.on("getKbOverride", (e, arg) => {
+    ipc.on("getKbOverride", e => {
         e.sender.send("getKbOverride", kbOverride);
     });
     ipc.on("setThemeOverride", (e, arg) => {
@@ -574,9 +619,13 @@ app.on('ready', async () => {
 });
 
 app.on('web-contents-created', (e, contents) => {
-    // Prevent creating more than one window
+    // Prevent creating more than one window and only allow http/https external links
     contents.setWindowOpenHandler(({url: targetUrl}) => {
-        shell.openExternal(targetUrl);
+        if (isSafeExternalUrl(targetUrl)) {
+            shell.openExternal(targetUrl);
+        } else {
+            signale.warn(`Blocked unsafe window.open URL: ${String(targetUrl).slice(0, 120)}`);
+        }
         return {action: "deny"};
     });
 
@@ -592,6 +641,12 @@ app.on('window-all-closed', () => {
 });
 
 app.on('before-quit', () => {
+    if (mainIpcHandle && typeof mainIpcHandle.closeAllWatchers === "function") {
+        mainIpcHandle.closeAllWatchers();
+    }
+    if (multithread && typeof multithread.shutdownWorkers === "function") {
+        multithread.shutdownWorkers();
+    }
     if (tty) {
         tty.close();
     }

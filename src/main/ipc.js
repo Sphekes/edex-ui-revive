@@ -1,0 +1,896 @@
+const fs = require("fs");
+const path = require("path");
+const os = require("os");
+const net = require("net");
+const https = require("https");
+const { pathToFileURL } = require("url");
+const mime = require("mime-types");
+const { GeoIPManager } = require("../classes/geoip.class.js");
+const {
+    MAX_TEXT_FILE_BYTES,
+    MAX_PDF_FILE_BYTES,
+    isSafeExternalUrl,
+    isSafeAssetName,
+    sanitizeSettingsForRenderer,
+    mergeSettingsPreservingSecrets,
+    resolveThemePalette,
+    atomicWriteFileSync,
+    ensureStrictFileMode
+} = require("./security.js");
+
+const MAX_PUBLIC_IP_BYTES = 64 * 1024;
+const MAX_UPDATE_RESP_BYTES = 256 * 1024;
+const MAX_GEOIP_BATCH = 500;
+
+function readJsonSafe(filePath, fallback) {
+    try {
+        if (!fs.existsSync(filePath)) return fallback;
+        return JSON.parse(fs.readFileSync(filePath, "utf8"));
+    } catch {
+        return fallback;
+    }
+}
+
+function detectArchLinux() {
+    if (process.platform !== "linux") return false;
+    try {
+        if (!fs.existsSync("/etc/os-release")) return false;
+        return fs.readFileSync("/etc/os-release", "utf8").toLowerCase().includes("arch");
+    } catch {
+        return false;
+    }
+}
+
+function compareSemverLoose(latestTag, currentVersion) {
+    const cleanLatest = String(latestTag || "").replace(/^v/i, "").replace(/-.*$/, "");
+    const cleanCurrent = String(currentVersion || "").replace(/^v/i, "").replace(/-.*$/, "");
+    if (cleanLatest === cleanCurrent) return 0;
+
+    const a = cleanLatest.split(".").map(n => parseInt(n, 10) || 0);
+    const b = cleanCurrent.split(".").map(n => parseInt(n, 10) || 0);
+    const len = Math.max(a.length, b.length);
+    for (let i = 0; i < len; i++) {
+        const av = a[i] || 0;
+        const bv = b[i] || 0;
+        if (av > bv) return 1;
+        if (av < bv) return -1;
+    }
+    return 0;
+}
+
+function registerMainIpc(ctx) {
+    const {
+        app,
+        BrowserWindow,
+        clipboard,
+        shell,
+        screen,
+        ipc,
+        signale,
+        rootDir,
+        userDataDir,
+        settingsFile,
+        shortcutsFile,
+        lastWindowStateFile,
+        themesDir,
+        keyboardsDir,
+        fontsDir,
+        isWayland,
+        getWin,
+        getSettings,
+        setSettings,
+        getThemeOverride,
+        setThemeOverride,
+        getKbOverride,
+        setKbOverride,
+        spawnExtraTty,
+        callSi
+    } = ctx;
+
+    const isArchLinux = detectArchLinux();
+    let cachedBootLog = null;
+    let cachedGlobeGrid = null;
+    let cachedFileIcons = null;
+    let cachedUsernamePromise = null;
+
+    const getUsername = () => {
+        if (!cachedUsernamePromise) {
+            cachedUsernamePromise = Promise.resolve()
+                .then(() => require("username")())
+                .catch(() => {
+                    try {
+                        return os.userInfo().username || null;
+                    } catch {
+                        return null;
+                    }
+                });
+        }
+        return cachedUsernamePromise;
+    };
+
+    const getTargetWindow = sender => {
+        if (sender && !sender.isDestroyed()) {
+            const bw = BrowserWindow.fromWebContents(sender);
+            if (bw && !bw.isDestroyed()) return bw;
+        }
+        const fallback = getWin();
+        return (fallback && !fallback.isDestroyed()) ? fallback : null;
+    };
+
+    // Main-process singleton GeoIPManager (keeps MaxMind credentials strictly in main process)
+    let geoLookup = { get: () => null };
+    let geoProvider = "loading";
+    let geoInitGeneration = 0;
+
+    const broadcastGeoStatus = () => {
+        for (const bw of BrowserWindow.getAllWindows()) {
+            if (bw && !bw.isDestroyed() && bw.webContents && !bw.webContents.isDestroyed()) {
+                bw.webContents.send("net:geoip-status", { provider: geoProvider });
+            }
+        }
+    };
+
+    const initGeoip = settings => {
+        const gen = ++geoInitGeneration;
+        const applyResult = res => {
+            if (gen !== geoInitGeneration || !res || !res.lookup) return;
+            geoLookup = res.lookup;
+            geoProvider = res.provider || "none";
+            if (geoProvider === "none") {
+                signale.note("NetStat: GeoIP running in fallback mode (no database)");
+            } else {
+                signale.info(`NetStat: GeoIP ready (provider: ${geoProvider})`);
+            }
+            broadcastGeoStatus();
+        };
+
+        const manager = new GeoIPManager({
+            cacheDir: path.join(userDataDir, "geoIPcache"),
+            settings: settings || {},
+            logger: (level, msg) => {
+                if (typeof signale[level] === "function") {
+                    signale[level](msg);
+                } else {
+                    signale.info(msg);
+                }
+            }
+        });
+
+        manager.init(applyResult).then(applyResult).catch(() => {
+            applyResult({ lookup: { get: () => null }, provider: "none", dbPath: null });
+        });
+    };
+
+    initGeoip(getSettings());
+
+    const lookupGeoCoords = ip => {
+        if (typeof ip !== "string" || ip.length === 0 || ip.length > 64) return null;
+        try {
+            const res = geoLookup.get(ip);
+            if (res && res.location && typeof res.location.latitude === "number" && typeof res.location.longitude === "number") {
+                return {
+                    latitude: res.location.latitude,
+                    longitude: res.location.longitude
+                };
+            }
+        } catch {}
+        return null;
+    };
+
+    // Per-webContents fs.watch tracker (cleaned up on navigation or destroy)
+    const dirWatchers = new Map();
+
+    const closeWatcherFor = wcId => {
+        const entry = dirWatchers.get(wcId);
+        if (!entry) return;
+        dirWatchers.delete(wcId);
+        try {
+            entry.watcher.close();
+        } catch {}
+    };
+
+    // --- app & shell ---
+    ipc.handle("app:getBootstrap", async () => {
+        const rawSettings = readJsonSafe(settingsFile, getSettings() || {});
+        const username = await getUsername();
+        return {
+            version: app.getVersion(),
+            electronVersion: process.versions.electron,
+            platform: process.platform,
+            isWayland,
+            isArchLinux,
+            username,
+            nointroOverride: process.argv.includes("--nointro"),
+            nocursorOverride: process.argv.includes("--nocursor"),
+            displayCount: screen.getAllDisplays().length,
+            paths: {
+                userData: userDataDir,
+                settingsFile,
+                shortcutsFile,
+                themesDir,
+                keyboardsDir,
+                fontsDir
+            },
+            urls: {
+                pdfjsUrl: pathToFileURL(path.join(rootDir, "node_modules", "pdfjs-dist", "build", "pdf.min.mjs")).href,
+                pdfWorkerUrl: pathToFileURL(path.join(rootDir, "node_modules", "pdfjs-dist", "build", "pdf.worker.min.mjs")).href
+            },
+            settings: sanitizeSettingsForRenderer(rawSettings),
+            shortcuts: readJsonSafe(shortcutsFile, []),
+            lastWindowState: readJsonSafe(lastWindowStateFile, { useFullscreen: true, width: 1280, height: 720 }),
+            themeOverride: getThemeOverride(),
+            kbOverride: getKbOverride()
+        };
+    });
+
+    ipc.handle("app:focus", () => {
+        app.focus();
+        return true;
+    });
+
+    ipc.handle("app:relaunch", () => {
+        app.relaunch();
+        app.quit();
+        return true;
+    });
+
+    ipc.handle("app:quit", () => {
+        app.quit();
+        return true;
+    });
+
+    ipc.handle("app:getDisplayCount", () => {
+        return screen.getAllDisplays().length;
+    });
+
+    ipc.handle("shell:openExternal", async (e, targetUrl) => {
+        if (!isSafeExternalUrl(targetUrl)) {
+            signale.warn(`Blocked unsafe external URL: ${String(targetUrl).slice(0, 120)}`);
+            return { ok: false, error: "Only http:// and https:// URLs are allowed." };
+        }
+        await shell.openExternal(targetUrl);
+        return { ok: true };
+    });
+
+    ipc.handle("shell:openPath", async (e, targetPath) => {
+        if (typeof targetPath !== "string" || !targetPath.trim()) {
+            return { ok: false, error: "Invalid path." };
+        }
+        const resolved = path.resolve(targetPath);
+        if (!fs.existsSync(resolved)) {
+            return { ok: false, error: "Path does not exist." };
+        }
+        const errMsg = await shell.openPath(resolved);
+        return { ok: !errMsg, error: errMsg || null };
+    });
+
+    // --- window ---
+    ipc.handle("window:minimize", e => {
+        const bw = getTargetWindow(e.sender);
+        if (bw) bw.minimize();
+        return Boolean(bw);
+    });
+
+    ipc.handle("window:isFullScreen", e => {
+        const bw = getTargetWindow(e.sender);
+        return Boolean(bw && bw.isFullScreen());
+    });
+
+    ipc.handle("window:toggleFullScreen", e => {
+        const bw = getTargetWindow(e.sender);
+        if (!bw) return false;
+        const next = !bw.isFullScreen();
+        bw.setFullScreen(next);
+        return next;
+    });
+
+    ipc.handle("window:toggleDevTools", e => {
+        if (e.sender && !e.sender.isDestroyed()) {
+            e.sender.toggleDevTools();
+            return true;
+        }
+        return false;
+    });
+
+    // --- clipboard ---
+    ipc.handle("clipboard:readText", async () => {
+        const text = await clipboard.readText();
+        return typeof text === "string" ? text : "";
+    });
+
+    ipc.handle("clipboard:writeText", async (e, text) => {
+        if (typeof text !== "string") return false;
+        await clipboard.writeText(text);
+        return true;
+    });
+
+    // --- config ---
+    ipc.handle("config:getSettings", () => {
+        const raw = readJsonSafe(settingsFile, getSettings() || {});
+        return sanitizeSettingsForRenderer(raw);
+    });
+
+    ipc.handle("config:saveSettings", (e, patch) => {
+        if (!patch || typeof patch !== "object") {
+            return { ok: false, error: "Invalid settings payload." };
+        }
+        const existing = readJsonSafe(settingsFile, getSettings() || {});
+        const merged = mergeSettingsPreservingSecrets(existing, patch);
+        atomicWriteFileSync(settingsFile, JSON.stringify(merged, "", 4), {
+            encoding: "utf-8",
+            mode: 0o600
+        });
+        setSettings(merged);
+
+        const geoChanged = (
+            existing.maxmindAccountId !== merged.maxmindAccountId ||
+            existing.maxmindLicenseKey !== merged.maxmindLicenseKey ||
+            existing.geoipDbPath !== merged.geoipDbPath
+        );
+        if (geoChanged) {
+            initGeoip(merged);
+        }
+
+        return {
+            ok: true,
+            settings: sanitizeSettingsForRenderer(merged)
+        };
+    });
+
+    ipc.handle("config:getShortcuts", () => readJsonSafe(shortcutsFile, []));
+    ipc.handle("config:getLastWindowState", () => readJsonSafe(lastWindowStateFile, { useFullscreen: true, width: 1280, height: 720 }));
+
+    ipc.handle("config:listThemes", () => {
+        try {
+            return fs.readdirSync(themesDir)
+                .filter(f => f.endsWith(".json"))
+                .map(f => f.slice(0, -5))
+                .sort();
+        } catch {
+            return [];
+        }
+    });
+
+    ipc.handle("config:listKeyboards", () => {
+        try {
+            return fs.readdirSync(keyboardsDir)
+                .filter(f => f.endsWith(".json"))
+                .map(f => f.slice(0, -5))
+                .sort();
+        } catch {
+            return [];
+        }
+    });
+
+    const makeFontUrl = fontName => {
+        if (typeof fontName !== "string" || !fontName.trim()) return null;
+        const fileName = fontName.toLowerCase().replace(/ /g, "_") + ".woff2";
+        if (!isSafeAssetName(fileName)) return null;
+        const fullPath = path.join(fontsDir, fileName);
+        if (!fs.existsSync(fullPath)) return null;
+        return pathToFileURL(fullPath).href;
+    };
+
+    ipc.handle("config:loadTheme", (e, themeName) => {
+        if (!isSafeAssetName(themeName)) {
+            throw new Error("Invalid theme name");
+        }
+        const themePath = path.join(themesDir, `${themeName}.json`);
+        if (!fs.existsSync(themePath)) {
+            throw new Error(`Theme not found: ${themeName}`);
+        }
+        const theme = JSON.parse(fs.readFileSync(themePath, "utf8"));
+        const terminalPalette = resolveThemePalette(theme);
+        const fontUrls = {
+            main: makeFontUrl(theme && theme.cssvars && theme.cssvars.font_main),
+            mainLight: makeFontUrl(theme && theme.cssvars && theme.cssvars.font_main_light),
+            terminal: makeFontUrl(theme && theme.terminal && theme.terminal.fontFamily)
+        };
+        return { theme, terminalPalette, fontUrls };
+    });
+
+    ipc.handle("config:loadKeyboard", (e, kbName) => {
+        if (!isSafeAssetName(kbName)) {
+            throw new Error("Invalid keyboard layout name");
+        }
+        const kbPath = path.join(keyboardsDir, `${kbName}.json`);
+        if (!fs.existsSync(kbPath)) {
+            throw new Error(`Keyboard layout not found: ${kbName}`);
+        }
+        return JSON.parse(fs.readFileSync(kbPath, "utf8"));
+    });
+
+    ipc.handle("config:getThemeOverride", () => getThemeOverride());
+    ipc.handle("config:setThemeOverride", (e, themeName) => {
+        if (themeName !== null && !isSafeAssetName(themeName)) {
+            throw new Error("Invalid theme override name");
+        }
+        setThemeOverride(themeName);
+        return true;
+    });
+
+    ipc.handle("config:getKbOverride", () => getKbOverride());
+    ipc.handle("config:setKbOverride", (e, kbName) => {
+        if (kbName !== null && !isSafeAssetName(kbName)) {
+            throw new Error("Invalid keyboard override name");
+        }
+        setKbOverride(kbName);
+        return true;
+    });
+
+    // --- assets ---
+    ipc.handle("assets:getBootLog", () => {
+        if (!cachedBootLog) {
+            const raw = fs.readFileSync(path.join(rootDir, "assets", "misc", "boot_log.txt"), "utf8");
+            cachedBootLog = raw.split("\n");
+        }
+        return cachedBootLog;
+    });
+
+    ipc.handle("assets:getGlobeGrid", () => {
+        if (!cachedGlobeGrid) {
+            cachedGlobeGrid = JSON.parse(
+                fs.readFileSync(path.join(rootDir, "assets", "misc", "grid.json"), "utf8")
+            );
+        }
+        return cachedGlobeGrid;
+    });
+
+    ipc.handle("assets:getFileIcons", () => {
+        if (!cachedFileIcons) {
+            cachedFileIcons = JSON.parse(
+                fs.readFileSync(path.join(rootDir, "assets", "icons", "file-icons.json"), "utf8")
+            );
+        }
+        return cachedFileIcons;
+    });
+
+    // --- terminal ---
+    ipc.handle("terminal:spawn", () => spawnExtraTty());
+
+    // --- system ---
+    ipc.handle("system:uptime", () => Math.floor(os.uptime()));
+
+    // --- fs ---
+    const resolvedSettingsDir = path.resolve(userDataDir);
+    const resolvedThemesDir = path.resolve(themesDir);
+    const resolvedKeyboardsDir = path.resolve(keyboardsDir);
+    const resolvedSettingsFile = path.resolve(settingsFile);
+
+    ipc.handle("fs:listDir", async (e, rawDir) => {
+        if (typeof rawDir !== "string" || !rawDir.trim()) {
+            return { ok: false, error: "Missing directory path" };
+        }
+        let targetDir = rawDir;
+        if (process.platform === "win32" && targetDir.endsWith(":")) {
+            targetDir = targetDir + "\\";
+        }
+        const tcwd = path.resolve(targetDir);
+
+        let names;
+        try {
+            names = await fs.promises.readdir(tcwd);
+        } catch (err) {
+            return { ok: false, error: err && err.message ? err.message : String(err) };
+        }
+
+        const entries = await Promise.all(names.map(async file => {
+            const fullPath = path.resolve(tcwd, file);
+            const item = {
+                name: file,
+                path: fullPath,
+                type: "other",
+                category: "other",
+                hidden: file.startsWith(".")
+            };
+
+            try {
+                const fstat = await fs.promises.lstat(fullPath);
+                item.lastAccessed = fstat.mtime.getTime();
+                if (fstat.isDirectory()) {
+                    item.category = "dir";
+                    item.type = "dir";
+                    if (tcwd === resolvedSettingsDir && file === "themes") item.type = "edex-themesDir";
+                    if (tcwd === resolvedSettingsDir && file === "keyboards") item.type = "edex-kblayoutsDir";
+                } else if (fstat.isSymbolicLink()) {
+                    item.category = "symlink";
+                    item.type = "symlink";
+                } else if (fstat.isFile()) {
+                    item.category = "file";
+                    item.type = "file";
+                    item.size = fstat.size;
+                    if (tcwd === resolvedThemesDir && file.endsWith(".json")) item.type = "edex-theme";
+                    if (tcwd === resolvedKeyboardsDir && file.endsWith(".json")) item.type = "edex-kblayout";
+                    if (tcwd === resolvedSettingsDir && file === "settings.json") item.type = "edex-settings";
+                    if (tcwd === resolvedSettingsDir && file === "shortcuts.json") item.type = "edex-shortcuts";
+                }
+            } catch {
+                item.type = "system";
+                item.hidden = true;
+            }
+
+            return item;
+        }));
+
+        return { ok: true, dirpath: tcwd, entries };
+    });
+
+    ipc.handle("fs:watchDir", (e, rawDir) => {
+        const sender = e.sender;
+        if (!sender || sender.isDestroyed()) return { ok: false };
+        const wcId = sender.id;
+        closeWatcherFor(wcId);
+
+        if (typeof rawDir !== "string" || !rawDir.trim()) {
+            return { ok: false, error: "Invalid directory path" };
+        }
+        const resolved = path.resolve(rawDir);
+        try {
+            const watcher = fs.watch(resolved, (eventType, filename) => {
+                if (eventType === "change") return; // Preserve #758
+                if (!sender.isDestroyed()) {
+                    sender.send("fs:changed", {
+                        dir: resolved,
+                        eventType: String(eventType || ""),
+                        filename: filename ? String(filename) : ""
+                    });
+                }
+            });
+            watcher.on("error", () => {
+                closeWatcherFor(wcId);
+            });
+            dirWatchers.set(wcId, { watcher, dir: resolved });
+
+            if (!sender._edexFsCleanupHooked) {
+                sender._edexFsCleanupHooked = true;
+                sender.once("destroyed", () => closeWatcherFor(wcId));
+                sender.on("did-start-navigation", (ev, navUrl, isInPlace, isMainFrame) => {
+                    if (isMainFrame && !isInPlace) closeWatcherFor(wcId);
+                });
+            }
+            return { ok: true };
+        } catch (err) {
+            return { ok: false, error: err && err.message ? err.message : String(err) };
+        }
+    });
+
+    ipc.handle("fs:unwatchDir", e => {
+        if (e.sender) closeWatcherFor(e.sender.id);
+        return true;
+    });
+
+    ipc.handle("fs:readTextFile", async (e, filePath) => {
+        if (typeof filePath !== "string" || !filePath.trim()) {
+            return { ok: false, error: "Invalid file path" };
+        }
+        const resolved = path.resolve(filePath);
+        try {
+            const stat = await fs.promises.stat(resolved);
+            if (!stat.isFile()) {
+                return { ok: false, error: "Target is not a regular file" };
+            }
+            if (stat.size > MAX_TEXT_FILE_BYTES) {
+                return {
+                    ok: false,
+                    tooLarge: true,
+                    size: stat.size,
+                    maxBytes: MAX_TEXT_FILE_BYTES,
+                    error: `File exceeds built-in editor limit (${Math.round(MAX_TEXT_FILE_BYTES / (1024 * 1024))} MB).`
+                };
+            }
+            const content = await fs.promises.readFile(resolved, "utf8");
+            return { ok: true, content, size: stat.size };
+        } catch (err) {
+            return { ok: false, error: err && err.message ? err.message : String(err) };
+        }
+    });
+
+    ipc.handle("fs:writeTextFile", async (e, filePath, content) => {
+        if (typeof filePath !== "string" || !filePath.trim() || typeof content !== "string") {
+            return { ok: false, error: "Invalid write arguments" };
+        }
+        const resolved = path.resolve(filePath);
+        try {
+            await fs.promises.writeFile(resolved, content, "utf8");
+            if (resolved === resolvedSettingsFile) {
+                ensureStrictFileMode(resolved, 0o600);
+            }
+            return { ok: true };
+        } catch (err) {
+            return { ok: false, error: err && err.message ? err.message : String(err) };
+        }
+    });
+
+    ipc.handle("fs:readBinaryFile", async (e, filePath) => {
+        if (typeof filePath !== "string" || !filePath.trim()) {
+            return { ok: false, error: "Invalid file path" };
+        }
+        const resolved = path.resolve(filePath);
+        try {
+            const stat = await fs.promises.stat(resolved);
+            if (!stat.isFile()) {
+                return { ok: false, error: "Target is not a regular file" };
+            }
+            if (stat.size > MAX_PDF_FILE_BYTES) {
+                return {
+                    ok: false,
+                    tooLarge: true,
+                    size: stat.size,
+                    maxBytes: MAX_PDF_FILE_BYTES,
+                    error: `File exceeds preview limit (${Math.round(MAX_PDF_FILE_BYTES / (1024 * 1024))} MB).`
+                };
+            }
+            const buf = await fs.promises.readFile(resolved);
+            return {
+                ok: true,
+                data: new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength),
+                size: stat.size
+            };
+        } catch (err) {
+            return { ok: false, error: err && err.message ? err.message : String(err) };
+        }
+    });
+
+    ipc.handle("fs:getMimeInfo", (e, filePathOrName) => {
+        if (typeof filePathOrName !== "string" || !filePathOrName) {
+            return { mimeType: null, charset: null };
+        }
+        const mimeType = mime.lookup(filePathOrName) || null;
+        const charset = mimeType ? (mime.charset(mimeType) || null) : null;
+        return { mimeType, charset };
+    });
+
+    ipc.handle("fs:resolvePath", (e, basePath, ...segments) => {
+        const safeBase = typeof basePath === "string" ? basePath : "";
+        const safeSegs = segments.filter(s => typeof s === "string");
+        return path.resolve(safeBase, ...safeSegs);
+    });
+
+    ipc.handle("fs:dirname", (e, targetPath) => {
+        if (typeof targetPath !== "string" || !targetPath) return "";
+        return path.dirname(targetPath);
+    });
+
+    ipc.handle("fs:toFileUrl", (e, targetPath) => {
+        if (typeof targetPath !== "string" || !targetPath) return "";
+        return pathToFileURL(path.resolve(targetPath)).href;
+    });
+
+    ipc.handle("fs:getBlockDevices", async () => {
+        try {
+            const blocks = await callSi("blockDevices", []);
+            if (!Array.isArray(blocks)) return [];
+            const devices = [];
+            for (const block of blocks) {
+                if (!block || typeof block.mount !== "string" || !block.mount) continue;
+                if (!fs.existsSync(block.mount)) continue;
+                let type = (block.type === "rom") ? "rom" : "disk";
+                if (block.removable && block.type !== "rom") {
+                    type = "usb";
+                }
+                devices.push({
+                    name: (block.label && block.label !== "")
+                        ? `${block.label} (${block.name})`
+                        : `${block.mount} (${block.name})`,
+                    type,
+                    path: block.mount
+                });
+            }
+            return devices;
+        } catch {
+            return [];
+        }
+    });
+
+    // --- net ---
+    const netHttpsAgent = new https.Agent({
+        keepAlive: false,
+        maxSockets: 10
+    });
+
+    ipc.handle("net:geoipStatus", () => ({ provider: geoProvider }));
+
+    ipc.handle("net:geoipLookup", (e, ip) => lookupGeoCoords(ip));
+
+    ipc.handle("net:geoipLookupBatch", (e, ips) => {
+        const out = {};
+        if (!Array.isArray(ips)) return out;
+        const limit = Math.min(ips.length, MAX_GEOIP_BATCH);
+        for (let i = 0; i < limit; i++) {
+            const ip = ips[i];
+            if (typeof ip === "string" && ip.length > 0 && ip.length <= 64) {
+                out[ip] = lookupGeoCoords(ip);
+            }
+        }
+        return out;
+    });
+
+    ipc.handle("net:ping", (e, opts) => {
+        const target = (opts && typeof opts.target === "string" && opts.target.trim()) ? opts.target.trim() : "1.1.1.1";
+        const port = Number(opts && opts.port);
+        const localAddress = (opts && typeof opts.localAddress === "string" && opts.localAddress.trim())
+            ? opts.localAddress.trim()
+            : undefined;
+
+        if (!Number.isInteger(port) || port < 1 || port > 65535) {
+            return Promise.resolve({ ok: false, error: "Invalid port" });
+        }
+
+        return new Promise(resolve => {
+            const s = new net.Socket();
+            const start = process.hrtime.bigint();
+            let settled = false;
+
+            const finish = payload => {
+                if (settled) return;
+                settled = true;
+                try { s.destroy(); } catch {}
+                resolve(payload);
+            };
+
+            const connOpts = { port, host: target, family: 4 };
+            if (localAddress) connOpts.localAddress = localAddress;
+
+            s.setTimeout(1900, () => finish({ ok: false, error: "Socket timeout" }));
+            s.on("error", err => finish({ ok: false, error: err && err.message ? err.message : "Socket error" }));
+            s.connect(connOpts, () => {
+                const elapsedNs = process.hrtime.bigint() - start;
+                const ms = Number(elapsedNs) / 1e6;
+                finish({ ok: true, ms });
+            });
+        });
+    });
+
+    ipc.handle("net:getPublicIp", (e, opts) => {
+        const localAddress = (opts && typeof opts.localAddress === "string" && opts.localAddress.trim())
+            ? opts.localAddress.trim()
+            : undefined;
+
+        return new Promise(resolve => {
+            let settled = false;
+            const finish = payload => {
+                if (settled) return;
+                settled = true;
+                resolve(payload);
+            };
+
+            const reqOpts = {
+                host: "myexternalip.com",
+                port: 443,
+                path: "/json",
+                agent: netHttpsAgent
+            };
+            if (localAddress) reqOpts.localAddress = localAddress;
+
+            const req = https.get(reqOpts, res => {
+                let rawData = "";
+                let bytes = 0;
+                res.on("data", chunk => {
+                    bytes += chunk.length;
+                    if (bytes > MAX_PUBLIC_IP_BYTES) {
+                        req.destroy();
+                        finish({ ok: false, error: "Response too large" });
+                        return;
+                    }
+                    rawData += chunk;
+                });
+                res.on("error", err => finish({ ok: false, error: err && err.message ? err.message : "Response error" }));
+                res.on("end", () => {
+                    try {
+                        const parsed = JSON.parse(rawData);
+                        if (typeof parsed.ip !== "string" || !parsed.ip) {
+                            finish({ ok: false, error: "Missing IP field" });
+                            return;
+                        }
+                        finish({
+                            ok: true,
+                            ip: parsed.ip,
+                            geo: lookupGeoCoords(parsed.ip)
+                        });
+                    } catch (err) {
+                        finish({ ok: false, error: err && err.message ? err.message : "Parse error" });
+                    }
+                });
+            });
+            req.setTimeout(10000, () => {
+                req.destroy();
+                finish({ ok: false, error: "Request timeout" });
+            });
+            req.on("error", err => finish({ ok: false, error: err && err.message ? err.message : "Network error" }));
+        });
+    });
+
+    ipc.handle("net:checkForUpdates", () => {
+        const settings = getSettings() || {};
+        if (settings.checkForUpdates !== true) {
+            return Promise.resolve({ ok: true, skipped: true });
+        }
+
+        const current = app.getVersion();
+        return new Promise(resolve => {
+            let settled = false;
+            const finish = payload => {
+                if (settled) return;
+                settled = true;
+                resolve(payload);
+            };
+
+            const req = https.get({
+                protocol: "https:",
+                host: "api.github.com",
+                path: "/repos/GitSquared/edex-ui/releases/latest",
+                headers: {
+                    "User-Agent": "eDEX-UI UpdateChecker"
+                }
+            }, res => {
+                if (res.statusCode !== 200) {
+                    res.resume();
+                    finish({ ok: false, error: `HTTP ${res.statusCode}` });
+                    return;
+                }
+                let rawData = "";
+                let bytes = 0;
+                res.on("data", chunk => {
+                    bytes += chunk.length;
+                    if (bytes > MAX_UPDATE_RESP_BYTES) {
+                        req.destroy();
+                        finish({ ok: false, error: "Response too large" });
+                        return;
+                    }
+                    rawData += chunk;
+                });
+                res.on("error", err => finish({ ok: false, error: err && err.message ? err.message : "Response error" }));
+                res.on("end", () => {
+                    try {
+                        const release = JSON.parse(rawData);
+                        const tagName = typeof release.tag_name === "string" ? release.tag_name : "";
+                        const htmlUrl = typeof release.html_url === "string" ? release.html_url : "";
+                        if (!tagName) {
+                            finish({ ok: false, error: "Missing release tag" });
+                            return;
+                        }
+                        const cmp = compareSemverLoose(tagName, current);
+                        if (cmp === 0) {
+                            signale.info("UpdateChecker: Running latest version.");
+                            finish({ ok: true, status: "latest", current, latestTag: tagName });
+                        } else if (cmp < 0) {
+                            signale.info("UpdateChecker: Running an unreleased, development version.");
+                            finish({ ok: true, status: "dev", current, latestTag: tagName });
+                        } else {
+                            const safeUrl = (isSafeExternalUrl(htmlUrl) && htmlUrl.startsWith("https://github.com/"))
+                                ? htmlUrl
+                                : "https://github.com/GitSquared/edex-ui/releases";
+                            signale.info(`UpdateChecker: New version ${tagName} available.`);
+                            finish({
+                                ok: true,
+                                status: "update",
+                                current,
+                                latestTag: tagName,
+                                htmlUrl: safeUrl
+                            });
+                        }
+                    } catch (err) {
+                        finish({ ok: false, error: err && err.message ? err.message : "Parse error" });
+                    }
+                });
+            });
+            req.setTimeout(10000, () => {
+                req.destroy();
+                finish({ ok: false, error: "Request timeout" });
+            });
+            req.on("error", err => finish({ ok: false, error: err && err.message ? err.message : "Network error" }));
+        });
+    });
+
+    return {
+        closeAllWatchers: () => {
+            for (const wcId of Array.from(dirWatchers.keys())) {
+                closeWatcherFor(wcId);
+            }
+        }
+    };
+}
+
+module.exports = {
+    registerMainIpc
+};
