@@ -156,7 +156,13 @@ class DocReader {
             if (!fileRes || !fileRes.ok || !fileRes.data) {
                 throw new Error((fileRes && fileRes.error) || "Unable to read PDF file");
             }
-            return pdfjsLib.getDocument({ data: new Uint8Array(fileRes.data) }).promise;
+            return pdfjsLib.getDocument({
+                data: new Uint8Array(fileRes.data),
+                isEvalSupported: false,
+                enableScripting: false,
+                enableXfa: false,
+                useWorkerFetch: false
+            }).promise;
         }).then(pdfDoc_ => {
             if (destroyed || !document.getElementById(modalElementId)) {
                 if (typeof pdfDoc_.destroy === "function") pdfDoc_.destroy();
