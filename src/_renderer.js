@@ -1335,6 +1335,9 @@ window.writeSettingsFile = async () => {
         const nointroOverride = window.settings.nointroOverride;
         const nocursorOverride = window.settings.nocursorOverride;
         window.settings = Object.assign({}, res.settings, { nointroOverride, nocursorOverride });
+        if (window.mods && window.mods.netstat && typeof window.mods.netstat.onPolicyChange === "function") {
+            window.mods.netstat.onPolicyChange();
+        }
         if (keyInputEl) {
             keyInputEl.value = "";
             keyInputEl.placeholder = window.settings.hasMaxmindLicenseKey

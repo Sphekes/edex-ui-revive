@@ -193,6 +193,15 @@ function registerMainIpc(ctx) {
     let geoProvider = "loading";
     let geoInitGeneration = 0;
     let activeGeoAbortController = null;
+    let netPolicyVersion = 0;
+    const activeNetDisposers = new Set();
+
+    const trackNetDisposer = disposer => {
+        activeNetDisposers.add(disposer);
+        return () => {
+            activeNetDisposers.delete(disposer);
+        };
+    };
 
     const abortActiveGeoip = (reason = "GeoIP download cancelled") => {
         if (!activeGeoAbortController) return;
@@ -202,6 +211,17 @@ function registerMainIpc(ctx) {
             controller.abort(new Error(reason));
         } catch {
             try { controller.abort(); } catch {}
+        }
+    };
+
+    const cancelAllInFlightNet = (reason = "Network policy changed") => {
+        netPolicyVersion += 1;
+        geoInitGeneration += 1;
+        abortActiveGeoip(reason);
+        const disposers = Array.from(activeNetDisposers);
+        activeNetDisposers.clear();
+        for (const dispose of disposers) {
+            try { dispose(reason); } catch {}
         }
     };
 
@@ -413,9 +433,9 @@ function registerMainIpc(ctx) {
         setSettings(merged);
 
         const offlineTurnedOn = (existing.offlineMode !== true && merged.offlineMode === true);
-        if (offlineTurnedOn) {
-            geoInitGeneration += 1;
-            abortActiveGeoip("Offline mode enabled");
+        const ifaceChanged = String(existing.iface || "").trim() !== String(merged.iface || "").trim();
+        if (offlineTurnedOn || ifaceChanged) {
+            cancelAllInFlightNet(offlineTurnedOn ? "Offline mode enabled" : "Network interface changed");
         }
 
         const geoChanged = (
@@ -423,7 +443,7 @@ function registerMainIpc(ctx) {
             existing.maxmindLicenseKey !== merged.maxmindLicenseKey ||
             existing.geoipDbPath !== merged.geoipDbPath ||
             existing.offlineMode !== merged.offlineMode ||
-            String(existing.iface || "").trim() !== String(merged.iface || "").trim()
+            ifaceChanged
         );
         if (geoChanged) {
             initGeoip(merged);
@@ -907,18 +927,29 @@ function registerMainIpc(ctx) {
             return Promise.resolve({ ok: false, error: bindCheck.error });
         }
         const localAddress = bindCheck.localAddress;
+        const myPolicyVer = netPolicyVersion;
 
         return new Promise(resolve => {
             const s = new net.Socket();
             const start = process.hrtime.bigint();
             let settled = false;
+            let untrack = () => {};
 
             const finish = payload => {
                 if (settled) return;
                 settled = true;
+                untrack();
                 try { s.destroy(); } catch {}
+                if (payload && payload.ok && (myPolicyVer !== netPolicyVersion || (getSettings() || {}).offlineMode === true)) {
+                    resolve({ ok: false, cancelled: true, error: "Network policy changed" });
+                    return;
+                }
                 resolve(payload);
             };
+
+            untrack = trackNetDisposer(reason => {
+                finish({ ok: false, cancelled: true, error: reason || "Network policy changed" });
+            });
 
             const connOpts = { port, host: target, family: 4 };
             if (localAddress) connOpts.localAddress = localAddress;
@@ -943,14 +974,28 @@ function registerMainIpc(ctx) {
             return Promise.resolve({ ok: false, error: bindCheck.error });
         }
         const localAddress = bindCheck.localAddress;
+        const myPolicyVer = netPolicyVersion;
 
         return new Promise(resolve => {
             let settled = false;
+            let req = null;
+            let untrack = () => {};
+
             const finish = payload => {
                 if (settled) return;
                 settled = true;
+                untrack();
+                if (payload && payload.ok && (myPolicyVer !== netPolicyVersion || (getSettings() || {}).offlineMode === true)) {
+                    resolve({ ok: false, cancelled: true, error: "Network policy changed" });
+                    return;
+                }
                 resolve(payload);
             };
+
+            untrack = trackNetDisposer(reason => {
+                try { if (req && !req.destroyed) req.destroy(); } catch {}
+                finish({ ok: false, cancelled: true, error: reason || "Network policy changed" });
+            });
 
             const reqOpts = {
                 host: "myexternalip.com",
@@ -960,13 +1005,13 @@ function registerMainIpc(ctx) {
             };
             if (localAddress) reqOpts.localAddress = localAddress;
 
-            const req = https.get(reqOpts, res => {
+            req = https.get(reqOpts, res => {
                 let rawData = "";
                 let bytes = 0;
                 res.on("data", chunk => {
                     bytes += chunk.length;
                     if (bytes > MAX_PUBLIC_IP_BYTES) {
-                        req.destroy();
+                        try { req.destroy(); } catch {}
                         finish({ ok: false, error: "Response too large" });
                         return;
                     }
@@ -990,11 +1035,16 @@ function registerMainIpc(ctx) {
                     }
                 });
             });
-            req.setTimeout(10000, () => {
-                req.destroy();
-                finish({ ok: false, error: "Request timeout" });
-            });
-            req.on("error", err => finish({ ok: false, error: err && err.message ? err.message : "Network error" }));
+            if (settled) return;
+            if (typeof req.setTimeout === "function") {
+                req.setTimeout(10000, () => {
+                    try { req.destroy(); } catch {}
+                    finish({ ok: false, error: "Request timeout" });
+                });
+            }
+            if (typeof req.on === "function") {
+                req.on("error", err => finish({ ok: false, error: err && err.message ? err.message : "Network error" }));
+            }
         });
     });
 
@@ -1010,13 +1060,27 @@ function registerMainIpc(ctx) {
         }
 
         const current = app.getVersion();
+        const myPolicyVer = netPolicyVersion;
         return new Promise(resolve => {
             let settled = false;
+            let req = null;
+            let untrack = () => {};
+
             const finish = payload => {
                 if (settled) return;
                 settled = true;
+                untrack();
+                if (payload && payload.ok && (myPolicyVer !== netPolicyVersion || (getSettings() || {}).offlineMode === true)) {
+                    resolve({ ok: false, cancelled: true, error: "Network policy changed" });
+                    return;
+                }
                 resolve(payload);
             };
+
+            untrack = trackNetDisposer(reason => {
+                try { if (req && !req.destroyed) req.destroy(); } catch {}
+                finish({ ok: false, cancelled: true, error: reason || "Network policy changed" });
+            });
 
             const reqOpts = {
                 protocol: "https:",
@@ -1032,7 +1096,7 @@ function registerMainIpc(ctx) {
                 reqOpts.family = 4;
             }
 
-            const req = https.get(reqOpts, res => {
+            req = https.get(reqOpts, res => {
                 if (res.statusCode !== 200) {
                     res.resume();
                     finish({ ok: false, error: `HTTP ${res.statusCode}` });
@@ -1043,7 +1107,7 @@ function registerMainIpc(ctx) {
                 res.on("data", chunk => {
                     bytes += chunk.length;
                     if (bytes > MAX_UPDATE_RESP_BYTES) {
-                        req.destroy();
+                        try { req.destroy(); } catch {}
                         finish({ ok: false, error: "Response too large" });
                         return;
                     }
@@ -1084,18 +1148,22 @@ function registerMainIpc(ctx) {
                     }
                 });
             });
-            req.setTimeout(10000, () => {
-                req.destroy();
-                finish({ ok: false, error: "Request timeout" });
-            });
-            req.on("error", err => finish({ ok: false, error: err && err.message ? err.message : "Network error" }));
+            if (settled) return;
+            if (typeof req.setTimeout === "function") {
+                req.setTimeout(10000, () => {
+                    try { req.destroy(); } catch {}
+                    finish({ ok: false, error: "Request timeout" });
+                });
+            }
+            if (typeof req.on === "function") {
+                req.on("error", err => finish({ ok: false, error: err && err.message ? err.message : "Network error" }));
+            }
         });
     });
 
     return {
         closeAllWatchers: () => {
-            geoInitGeneration += 1;
-            abortActiveGeoip("Application closing");
+            cancelAllInFlightNet("Application closing");
             for (const wcId of Array.from(dirWatchers.keys())) {
                 closeWatcherFor(wcId);
             }

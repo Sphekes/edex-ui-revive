@@ -35,13 +35,45 @@ class Netstat {
         this.failedAttempts = {};
         this.runsBeforeGeoIPUpdate = 0;
         this.geoProvider = "loading";
+        this._policyVersion = 0;
+        this._lastOfflineMode = Boolean(window.settings && window.settings.offlineMode === true);
+        this._lastIface = (window.settings && typeof window.settings.iface === "string")
+            ? window.settings.iface.trim()
+            : "";
+
+        this._syncPolicyVersion = () => {
+            const curOffline = Boolean(window.settings && window.settings.offlineMode === true);
+            const curIface = (window.settings && typeof window.settings.iface === "string")
+                ? window.settings.iface.trim()
+                : "";
+            if (curOffline !== this._lastOfflineMode || curIface !== this._lastIface) {
+                this._policyVersion += 1;
+                this._lastOfflineMode = curOffline;
+                this._lastIface = curIface;
+                this._ipFetchInFlight = false;
+                this.runsBeforeGeoIPUpdate = 0;
+            }
+            return this._policyVersion;
+        };
+
+        this.onPolicyChange = () => {
+            this._syncPolicyVersion();
+            this._policyVersion += 1;
+            this._ipFetchInFlight = false;
+            this.runsBeforeGeoIPUpdate = 0;
+            this.updateInfo();
+        };
 
         const syncGeoStatus = status => {
             if (!status || typeof status.provider !== "string") return;
             this.geoProvider = status.provider;
+            if (window.settings && window.settings.offlineMode === true) return;
+            const myVer = this._syncPolicyVersion();
             if (this.ipinfo && this.ipinfo.ip) {
-                window.edex.net.geoipLookup(this.ipinfo.ip).then(geo => {
-                    if (geo && this.ipinfo) {
+                const targetIp = this.ipinfo.ip;
+                window.edex.net.geoipLookup(targetIp).then(geo => {
+                    if (myVer !== this._policyVersion || (window.settings && window.settings.offlineMode === true)) return;
+                    if (geo && this.ipinfo && this.ipinfo.ip === targetIp) {
                         this.ipinfo.geo = geo;
                     }
                 }).catch(() => {});
@@ -68,6 +100,11 @@ class Netstat {
         }
     }
     updateInfo() {
+        const myVer = this._syncPolicyVersion();
+        const isStale = () => (
+            myVer !== this._policyVersion ||
+            Boolean(window.settings && window.settings.offlineMode === true)
+        );
         const stateEl = document.querySelector("#mod_netstat_innercontainer > div:first-child > h2");
         const ipEl = document.querySelector("#mod_netstat_innercontainer > div:nth-child(2) > h2");
         const pingEl = document.querySelector("#mod_netstat_innercontainer > div:nth-child(3) > h2");
@@ -85,6 +122,7 @@ class Netstat {
         }
 
         window.si.networkInterfaces().then(async data => {
+            if (isStale()) return;
             let offline = false;
 
             const curStateEl = document.querySelector("#mod_netstat_innercontainer > div:first-child > h2");
@@ -150,6 +188,7 @@ class Netstat {
                     this._ipFetchInFlight = true;
                     const reqOpts = useBoundLocal ? { localAddress: net.ip4 } : {};
                     window.edex.net.getPublicIp(reqOpts).then(res => {
+                        if (isStale()) return;
                         if (res && res.ok && res.ip) {
                             this.ipinfo = {
                                 ip: res.ip,
@@ -157,7 +196,7 @@ class Netstat {
                             };
                             if (curIpEl) curIpEl.textContent = res.ip;
                             this.runsBeforeGeoIPUpdate = 10;
-                        } else if (res && res.error) {
+                        } else if (res && res.error && !res.cancelled) {
                             const key = String(res.error);
                             this.failedAttempts[key] = (this.failedAttempts[key] || 0) + 1;
                             if (this.failedAttempts[key] <= 2) {
@@ -166,7 +205,9 @@ class Netstat {
                             }
                         }
                     }).catch(() => {}).finally(() => {
-                        this._ipFetchInFlight = false;
+                        if (myVer === this._policyVersion) {
+                            this._ipFetchInFlight = false;
+                        }
                     });
                 } else if (this.runsBeforeGeoIPUpdate !== 0) {
                     this.runsBeforeGeoIPUpdate = this.runsBeforeGeoIPUpdate - 1;
@@ -175,11 +216,12 @@ class Netstat {
                 const pingTarget = window.settings.pingAddr || "1.1.1.1";
                 const pingLocal = useBoundLocal ? net.ip4 : undefined;
                 let p = await this.ping(pingTarget, 80, pingLocal)
-                    .catch(() => this.ping(pingTarget, 443, pingLocal))
+                    .catch(() => (isStale() ? null : this.ping(pingTarget, 443, pingLocal)))
                     .catch(() => { offline = true; });
 
+                if (isStale()) return;
                 this.offline = offline;
-                if (offline) {
+                if (offline || typeof p !== "number") {
                     if (curStateEl) curStateEl.textContent = "OFFLINE";
                     if (curIpEl) curIpEl.textContent = "--.--.--.--";
                     if (curPingEl) curPingEl.textContent = "--ms";
