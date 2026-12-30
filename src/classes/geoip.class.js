@@ -356,14 +356,38 @@ class GeoIPManager {
         return `${finalPath}.${process.pid}.${this.now()}.tmp`;
     }
 
-    _wrapWithDownloadGuards(readableStream, deadline) {
+    _wrapWithDownloadGuards(readableStream, deadline, req = null) {
         const maxCompressed = this.maxCompressedBytes;
         let receivedBytes = 0;
+        let upstreamDestroyed = false;
+
+        const destroyUpstream = err => {
+            if (upstreamDestroyed) return;
+            upstreamDestroyed = true;
+            try {
+                if (typeof readableStream.unpipe === "function") {
+                    readableStream.unpipe(limiter);
+                }
+            } catch {}
+            try {
+                if (!readableStream.destroyed && typeof readableStream.destroy === "function") {
+                    readableStream.destroy(err);
+                }
+            } catch {}
+            try {
+                if (req && !req.destroyed && typeof req.destroy === "function") {
+                    req.destroy(err);
+                }
+            } catch {}
+        };
+
         const limiter = new Transform({
             transform(chunk, enc, cb) {
                 receivedBytes += chunk.length;
                 if (receivedBytes > maxCompressed) {
-                    cb(new Error("Compressed GeoIP download exceeds size limit"));
+                    const err = new Error("Compressed GeoIP download exceeds size limit");
+                    destroyUpstream(err);
+                    cb(err);
                     return;
                 }
                 cb(null, chunk);
@@ -372,8 +396,8 @@ class GeoIPManager {
         const remainingMs = Math.max(1, deadline - Date.now());
         const timer = setTimeout(() => {
             const err = this._makeAbortError("GEOIP_TIMEOUT", "GeoIP download timed out");
+            destroyUpstream(err);
             limiter.destroy(err);
-            try { readableStream.destroy(err); } catch {}
         }, remainingMs);
         if (typeof timer.unref === "function") timer.unref();
 
@@ -384,8 +408,8 @@ class GeoIPManager {
                     ? this.signal.reason
                     : this._makeAbortError("GEOIP_ABORTED", "GeoIP download aborted");
                 err.nonRetryable = true;
+                destroyUpstream(err);
                 limiter.destroy(err);
-                try { readableStream.destroy(err); } catch {}
             };
             if (this.signal.aborted) {
                 onAbort();
@@ -401,11 +425,20 @@ class GeoIPManager {
                 onAbort = null;
             }
         };
-        limiter.once("close", cleanupGuards);
+        limiter.once("error", err => {
+            cleanupGuards();
+            destroyUpstream(err);
+        });
+        limiter.once("close", () => {
+            cleanupGuards();
+            if (!limiter.writableEnded) {
+                destroyUpstream();
+            }
+        });
         limiter.once("end", cleanupGuards);
-        limiter.once("error", cleanupGuards);
         readableStream.on("error", err => {
-            limiter.destroy(err);
+            destroyUpstream(err);
+            if (!limiter.destroyed) limiter.destroy(err);
         });
         readableStream.pipe(limiter);
         return limiter;
@@ -584,7 +617,7 @@ class GeoIPManager {
                 res.on("close", () => {
                     if (!req.destroyed) req.destroy();
                 });
-                resolve(this._wrapWithDownloadGuards(res, deadline));
+                resolve(this._wrapWithDownloadGuards(res, deadline, req));
             });
 
             if (settled) return;
