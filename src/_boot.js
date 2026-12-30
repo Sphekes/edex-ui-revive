@@ -21,11 +21,7 @@ signale.start(`Starting eDEX-UI v${app.getVersion()}`);
 signale.info(`With Node ${process.versions.node} and Electron ${process.versions.electron}`);
 signale.info(`Renderer is Chrome ${process.versions.chrome}`);
 
-const gotLock = app.requestSingleInstanceLock();
-if (!gotLock) {
-    signale.fatal("Error: Another instance of eDEX is already running. Cannot proceed.");
-    app.exit(1);
-}
+const isPrimaryInstance = app.requestSingleInstanceLock();
 
 signale.time("Startup");
 
@@ -33,10 +29,109 @@ const electron = require("electron");
 require('@electron/remote/main').initialize()
 const ipc = electron.ipcMain;
 const path = require("path");
+const os = require("os");
 const url = require("url");
 const fs = require("fs");
 const which = require("which");
 const Terminal = require("./classes/terminal.class.js").Terminal;
+
+function sweepDeadSessionDirs() {
+    try {
+        const tmpDir = os.tmpdir();
+        for (const entry of fs.readdirSync(tmpDir)) {
+            const match = /^edex-ui-session-(\d+)-\d+$/.exec(entry);
+            if (!match) continue;
+            const pid = Number(match[1]);
+            if (!Number.isInteger(pid) || pid <= 0 || pid === process.pid) continue;
+            let alive = true;
+            try {
+                process.kill(pid, 0);
+            } catch (err) {
+                if (err && err.code === "ESRCH") alive = false;
+            }
+            if (!alive) {
+                try {
+                    fs.rmSync(path.join(tmpDir, entry), { recursive: true, force: true });
+                } catch {}
+            }
+        }
+    } catch {}
+}
+
+sweepDeadSessionDirs();
+
+let secondarySessionDir = null;
+if (!isPrimaryInstance) {
+    try {
+        secondarySessionDir = path.join(os.tmpdir(), `edex-ui-session-${process.pid}-${Date.now()}`);
+        fs.mkdirSync(secondarySessionDir, { recursive: true });
+        app.setPath("sessionData", secondarySessionDir);
+        signale.info(`Secondary instance detected; isolated sessionData at ${secondarySessionDir}`);
+    } catch (e) {
+        signale.warn("Could not isolate secondary sessionData directory:", e.message || e);
+    }
+}
+
+function cleanupSecondarySession() {
+    if (!secondarySessionDir) return;
+    try {
+        fs.rmSync(secondarySessionDir, { recursive: true, force: true });
+    } catch {}
+}
+
+app.on("quit", cleanupSecondarySession);
+process.on("exit", cleanupSecondarySession);
+
+function atomicWriteFileSync(targetPath, data, encoding) {
+    const tmpPath = `${targetPath}.${process.pid}.${Date.now()}.tmp`;
+    try {
+        if (typeof encoding === "string") {
+            fs.writeFileSync(tmpPath, data, encoding);
+        } else {
+            fs.writeFileSync(tmpPath, data);
+        }
+        fs.renameSync(tmpPath, targetPath);
+    } catch (err) {
+        try { fs.unlinkSync(tmpPath); } catch {}
+        throw err;
+    }
+}
+
+function readJsonSafe(filePath, fallback) {
+    try {
+        if (!fs.existsSync(filePath)) return fallback;
+        return JSON.parse(fs.readFileSync(filePath, "utf8"));
+    } catch {
+        return fallback;
+    }
+}
+
+function mirrorDirSafe(srcDir, dstDir) {
+    try {
+        fs.mkdirSync(dstDir, { recursive: true });
+    } catch {
+        // Folder already exists or cannot be created
+    }
+    try {
+        fs.readdirSync(srcDir).forEach(entry => {
+            const srcPath = path.join(srcDir, entry);
+            const dstPath = path.join(dstDir, entry);
+            try {
+                if (!fs.statSync(srcPath).isFile()) return;
+                const srcBuf = fs.readFileSync(srcPath);
+                if (fs.existsSync(dstPath)) {
+                    const dstBuf = fs.readFileSync(dstPath);
+                    if (Buffer.compare(srcBuf, dstBuf) === 0) return;
+                }
+                atomicWriteFileSync(dstPath, srcBuf);
+            } catch {
+                // Skip transient concurrent write conflicts across instances
+            }
+        });
+    } catch (e) {
+        signale.warn(`Failed mirroring assets from ${srcDir}:`, e.message || e);
+    }
+}
 
 ipc.on("log", (e, type, content) => {
     signale[type](content);
@@ -74,7 +169,7 @@ try {
 }
 // Create default settings file
 if (!fs.existsSync(settingsFile)) {
-    fs.writeFileSync(settingsFile, JSON.stringify({
+    atomicWriteFileSync(settingsFile, JSON.stringify({
         shell: (process.platform === "win32") ? "powershell.exe" : "bash",
         shellArgs: '',
         cwd: electron.app.getPath("userData"),
@@ -99,12 +194,12 @@ if (!fs.existsSync(settingsFile)) {
         fsListView: false,
         experimentalGlobeFeatures: false,
         experimentalFeatures: false
-    }, "", 4));
+    }, "", 4), "utf-8");
     signale.info(`Default settings written to ${settingsFile}`);
 }
 // Create default shortcuts file
 if (!fs.existsSync(shortcutsFile)) {
-    fs.writeFileSync(shortcutsFile, JSON.stringify([
+    atomicWriteFileSync(shortcutsFile, JSON.stringify([
         { type: "app", trigger: "Ctrl+Shift+C", action: "COPY", enabled: true },
         { type: "app", trigger: "Ctrl+Shift+V", action: "PASTE", enabled: true },
         { type: "app", trigger: "Ctrl+Tab", action: "NEXT_TAB", enabled: true },
@@ -119,57 +214,41 @@ if (!fs.existsSync(shortcutsFile)) {
         { type: "app", trigger: "Ctrl+Shift+I", action: "DEV_DEBUG", enabled: false },
         { type: "app", trigger: "Ctrl+Shift+F5", action: "DEV_RELOAD", enabled: true },
         { type: "shell", trigger: "Ctrl+Shift+Alt+Space", action: "neofetch", linebreak: true, enabled: false }
-    ], "", 4));
+    ], "", 4), "utf-8");
     signale.info(`Default keymap written to ${shortcutsFile}`);
 }
 //Create default window state file
 if(!fs.existsSync(lastWindowStateFile)) {
-    fs.writeFileSync(lastWindowStateFile, JSON.stringify({
+    atomicWriteFileSync(lastWindowStateFile, JSON.stringify({
         useFullscreen: true
-    }, "", 4));
+    }, "", 4), "utf-8");
     signale.info(`Default last window state written to ${lastWindowStateFile}`);
 }
 
-// Copy default themes & keyboard layouts & fonts
+// Copy default themes & keyboard layouts & fonts (concurrent-safe)
 signale.pending("Mirroring internal assets...");
-try {
-    fs.mkdirSync(themesDir);
-} catch(e) {
-    // Folder already exists
-}
-fs.readdirSync(innerThemesDir).forEach(e => {
-    fs.writeFileSync(path.join(themesDir, e), fs.readFileSync(path.join(innerThemesDir, e), {encoding:"utf-8"}));
-});
-try {
-    fs.mkdirSync(kblayoutsDir);
-} catch(e) {
-    // Folder already exists
-}
-fs.readdirSync(innerKblayoutsDir).forEach(e => {
-    fs.writeFileSync(path.join(kblayoutsDir, e), fs.readFileSync(path.join(innerKblayoutsDir, e), {encoding:"utf-8"}));
-});
-try {
-    fs.mkdirSync(fontsDir);
-} catch(e) {
-    // Folder already exists
-}
-fs.readdirSync(innerFontsDir).forEach(e => {
-    fs.writeFileSync(path.join(fontsDir, e), fs.readFileSync(path.join(innerFontsDir, e)));
-});
+mirrorDirSafe(innerThemesDir, themesDir);
+mirrorDirSafe(innerKblayoutsDir, kblayoutsDir);
+mirrorDirSafe(innerFontsDir, fontsDir);
 
-// Version history logging
+// Version history logging (non-fatal under multi-instance concurrency)
 const versionHistoryPath = path.join(electron.app.getPath("userData"), "versions_log.json");
-var versionHistory = fs.existsSync(versionHistoryPath) ? require(versionHistoryPath) : {};
-var version = app.getVersion();
-if (typeof versionHistory[version] === "undefined") {
-	versionHistory[version] = {
-		firstSeen: Date.now(),
-		lastSeen: Date.now()
-	};
-} else {
-	versionHistory[version].lastSeen = Date.now();
+try {
+    let versionHistory = readJsonSafe(versionHistoryPath, {});
+    if (!versionHistory || typeof versionHistory !== "object") versionHistory = {};
+    const version = app.getVersion();
+    if (typeof versionHistory[version] === "undefined") {
+        versionHistory[version] = {
+            firstSeen: Date.now(),
+            lastSeen: Date.now()
+        };
+    } else {
+        versionHistory[version].lastSeen = Date.now();
+    }
+    atomicWriteFileSync(versionHistoryPath, JSON.stringify(versionHistory, null, 2), "utf-8");
+} catch (e) {
+    signale.warn("Could not update versions_log.json:", e.message || e);
 }
-fs.writeFileSync(versionHistoryPath, JSON.stringify(versionHistory, 0, 2), {encoding:"utf-8"});
 
 function createWindow(settings) {
     signale.info("Creating window...");
@@ -262,7 +341,7 @@ function createWindow(settings) {
 
 app.on('ready', async () => {
     signale.pending(`Loading settings file...`);
-    let settings = require(settingsFile);
+    let settings = readJsonSafe(settingsFile, {});
     signale.pending(`Resolving shell path...`);
     settings.shell = await which(settings.shell).catch(e => { throw(e) });
     signale.info(`Shell found at ${settings.shell}`);
