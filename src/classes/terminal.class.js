@@ -279,16 +279,6 @@ class Terminal {
                 this._lastTouchY = null;
             });
 
-            const helperTextarea = parent.querySelector(".xterm-helper-textarea");
-            if (helperTextarea) {
-                helperTextarea.addEventListener("keydown", e => {
-                    if (e.key === "F11" && window.settings.allowWindowed) {
-                        e.preventDefault();
-                        window.toggleFullScreen();
-                    }
-                });
-            }
-
             this.fit = () => {
                 if (this._disposed) return;
                 this.lastRefit = Date.now();

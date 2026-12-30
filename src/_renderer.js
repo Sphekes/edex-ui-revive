@@ -49,10 +49,31 @@ const settingsFile = path.join(settingsDir, "settings.json");
 const shortcutsFile = path.join(settingsDir, "shortcuts.json");
 const lastWindowStateFile = path.join(settingsDir, "lastWindowState.json");
 
-// Load config
-window.settings = require(settingsFile);
-window.shortcuts = require(shortcutsFile);
-window.lastWindowState = require(lastWindowStateFile);
+const isWayland = process.platform === "linux" && Boolean(process.env.WAYLAND_DISPLAY || process.env.XDG_SESSION_TYPE === "wayland");
+
+function readJsonFileSafe(filePath, fallback) {
+    try {
+        return JSON.parse(fs.readFileSync(filePath, "utf8"));
+    } catch {
+        return fallback;
+    }
+}
+
+function atomicWriteFileSync(targetPath, content) {
+    const tmpPath = `${targetPath}.${process.pid}.${Date.now()}.tmp`;
+    try {
+        fs.writeFileSync(tmpPath, content, "utf8");
+        fs.renameSync(tmpPath, targetPath);
+    } catch (err) {
+        try { fs.unlinkSync(tmpPath); } catch {}
+        throw err;
+    }
+}
+
+// Load config (read via fs instead of require() for multi-instance safety)
+window.settings = readJsonFileSafe(settingsFile, {});
+window.shortcuts = readJsonFileSafe(shortcutsFile, []);
+window.lastWindowState = readJsonFileSafe(lastWindowStateFile, { useFullscreen: true, width: 1280, height: 720 });
 
 // Load CLI parameters
 if (remote.process.argv.includes("--nointro")) {
@@ -759,16 +780,16 @@ window.openSettings = async () => {
                         <td>allowWindowed</td>
                         <td>Allow using F11 key to set the UI in windowed mode</td>
                         <td><select id="settingsEditor-allowWindowed">
-                            <option>${window.settings.allowWindowed}</option>
-                            <option>${!window.settings.allowWindowed}</option>
+                            <option>${window.settings.allowWindowed !== false}</option>
+                            <option>${!(window.settings.allowWindowed !== false)}</option>
                         </select></td>
                     </tr>
                     <tr>
                         <td>keepGeometry</td>
-                        <td>Try to keep a 16:9 aspect ratio in windowed mode</td>
+                        <td>Try to keep a 16:9 aspect ratio in windowed mode (defaults to false on Wayland)</td>
                         <td><select id="settingsEditor-keepGeometry">
-                            <option>${(window.settings.keepGeometry === false) ? 'false' : 'true'}</option>
-                            <option>${(window.settings.keepGeometry === false) ? 'true' : 'false'}</option>
+                            <option>${isWayland ? (window.settings.keepGeometry === true) : (window.settings.keepGeometry !== false)}</option>
+                            <option>${!(isWayland ? (window.settings.keepGeometry === true) : (window.settings.keepGeometry !== false))}</option>
                         </select></td>
                     </tr>
                     <tr>
@@ -874,18 +895,15 @@ window.writeSettingsFile = () => {
         }
     });
 
-    fs.writeFileSync(settingsFile, JSON.stringify(window.settings, "", 4));
+    atomicWriteFileSync(settingsFile, JSON.stringify(window.settings, "", 4));
+    ipc.send("settings:updated", window.settings);
     document.getElementById("settingsEditorStatus").innerText = "New values written to settings.json file at "+new Date().toTimeString();
 };
 
 window.toggleFullScreen = () => {
-    let useFullscreen = (electronWin.isFullScreen() ? false : true);
+    let useFullscreen = !electronWin.isFullScreen();
     electronWin.setFullScreen(useFullscreen);
-
-    //Update settings
-    window.lastWindowState["useFullscreen"] = useFullscreen;
-
-    fs.writeFileSync(lastWindowStateFile, JSON.stringify(window.lastWindowState, "", 4));
+    window.lastWindowState.useFullscreen = useFullscreen;
 };
 
 // Display available keyboard shortcuts and custom shortcuts helper
@@ -1177,6 +1195,14 @@ if (!window._shortcutHandlerAttached) {
     window._shortcutHandlerAttached = true;
     window.addEventListener("keydown", e => {
         if (e.isComposing || e.key === "Process" || e.keyCode === 229) return;
+        if (e.key === "F11" && !e.ctrlKey && !e.altKey && !e.metaKey && !e.shiftKey) {
+            e.preventDefault();
+            e.stopPropagation();
+            if (window.settings.allowWindowed !== false) {
+                window.toggleFullScreen();
+            }
+            return;
+        }
         for (const entry of window._parsedShortcuts) {
             if (!matchShortcut(e, entry.spec)) continue;
             e.preventDefault();
@@ -1202,9 +1228,6 @@ document.addEventListener("keydown", e => {
         e.preventDefault();
     }
     if (e.code.startsWith("Alt") && e.ctrlKey && e.shiftKey) {
-        e.preventDefault();
-    }
-    if (e.key === "F11" && !settings.allowWindowed) {
         e.preventDefault();
     }
     if (e.code === "KeyD" && e.ctrlKey) {
@@ -1234,31 +1257,4 @@ window.onresize = () => {
     }
 };
 
-// See #413
-window.resizeTimeout = null;
 let electronWin = remote.getCurrentWindow();
-electronWin.on("resize", () => {
-    if (settings.keepGeometry === false) return;
-    clearTimeout(window.resizeTimeout);
-    window.resizeTimeout = setTimeout(() => {
-        let win = remote.getCurrentWindow();
-        if (win.isFullScreen()) return false;
-        if (win.isMaximized()) {
-            win.unmaximize();
-            win.setFullScreen(true);
-            return false;
-        }
-
-        let size = win.getSize();
-
-        if (size[0] >= size[1]) {
-            win.setSize(size[0], parseInt(size[0] * 9 / 16));
-        } else {
-            win.setSize(size[1], parseInt(size[1] * 9 / 16));
-        }
-    }, 100);
-});
-
-electronWin.on("leave-full-screen", () => {
-    remote.getCurrentWindow().setSize(960, 540);
-});

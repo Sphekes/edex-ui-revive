@@ -60,6 +60,7 @@ function sweepDeadSessionDirs() {
 
 sweepDeadSessionDirs();
 
+const isWayland = process.platform === "linux" && Boolean(process.env.WAYLAND_DISPLAY || process.env.XDG_SESSION_TYPE === "wayland");
 let secondarySessionDir = null;
 if (!isPrimaryInstance) {
     try {
@@ -133,6 +134,21 @@ function mirrorDirSafe(srcDir, dstDir) {
     }
 }
 
+function normalizeWindowState(raw) {
+    return {
+        useFullscreen: (raw && typeof raw.useFullscreen === "boolean") ? raw.useFullscreen : true,
+        width: (raw && Number.isFinite(raw.width) && raw.width >= 640) ? Math.round(raw.width) : 1280,
+        height: (raw && Number.isFinite(raw.height) && raw.height >= 400) ? Math.round(raw.height) : 720
+    };
+}
+
+let currentSettings = null;
+ipc.on("settings:updated", (e, updated) => {
+    if (updated && typeof updated === "object") {
+        currentSettings = updated;
+    }
+});
+
 ipc.on("log", (e, type, content) => {
     signale[type](content);
 });
@@ -188,7 +204,8 @@ if (!fs.existsSync(settingsFile)) {
         nointro: false,
         nocursor: false,
         forceFullscreen: true,
-        allowWindowed: false,
+        allowWindowed: true,
+        keepGeometry: !isWayland,
         excludeThreadsFromToplist: true,
         hideDotfiles: false,
         fsListView: false,
@@ -217,10 +234,12 @@ if (!fs.existsSync(shortcutsFile)) {
     ], "", 4), "utf-8");
     signale.info(`Default keymap written to ${shortcutsFile}`);
 }
-//Create default window state file
-if(!fs.existsSync(lastWindowStateFile)) {
+// Create default window state file
+if (!fs.existsSync(lastWindowStateFile)) {
     atomicWriteFileSync(lastWindowStateFile, JSON.stringify({
-        useFullscreen: true
+        useFullscreen: true,
+        width: 1280,
+        height: 720
     }, "", 4), "utf-8");
     signale.info(`Default last window state written to ${lastWindowStateFile}`);
 }
@@ -253,20 +272,32 @@ try {
 function createWindow(settings) {
     signale.info("Creating window...");
 
-    const isWayland = process.platform === "linux" && Boolean(process.env.WAYLAND_DISPLAY || process.env.XDG_SESSION_TYPE === "wayland");
-    const lastWindowState = fs.existsSync(lastWindowStateFile) ? require(lastWindowStateFile) : {useFullscreen: true};
-    const startFullscreen = (settings.allowWindowed && lastWindowState.useFullscreen === false)
+    currentSettings = settings;
+    let windowState = normalizeWindowState(readJsonSafe(lastWindowStateFile, null));
+    const saveWindowState = patch => {
+        windowState = normalizeWindowState(Object.assign({}, windowState, patch));
+        try {
+            atomicWriteFileSync(lastWindowStateFile, JSON.stringify(windowState, null, 4), "utf-8");
+        } catch (e) {
+            signale.warn("Could not persist lastWindowState.json:", e.message || e);
+        }
+    };
+
+    const allowWindowed = settings.allowWindowed !== false;
+    const startFullscreen = (allowWindowed && windowState.useFullscreen === false)
         ? false
         : (settings.forceFullscreen !== false);
 
     let winOpts = {
         title: "eDEX-UI",
         show: false,
+        minWidth: 640,
+        minHeight: 400,
         resizable: true,
-        movable: isWayland ? true : (settings.allowWindowed || false),
-        fullscreen: isWayland ? startFullscreen : (settings.forceFullscreen || false),
+        movable: isWayland ? true : allowWindowed,
+        fullscreen: isWayland ? startFullscreen : (settings.forceFullscreen !== false),
         autoHideMenuBar: true,
-        frame: settings.allowWindowed || false,
+        frame: allowWindowed,
         backgroundColor: '#000000',
         webPreferences: {
             devTools: true,
@@ -281,9 +312,9 @@ function createWindow(settings) {
     };
 
     if (isWayland) {
-        // Let the Wayland compositor pick the target output and expand to its full size
-        winOpts.width = 1280;
-        winOpts.height = 720;
+        // Let the Wayland compositor pick the target output and use remembered windowed bounds
+        winOpts.width = windowState.width;
+        winOpts.height = windowState.height;
     } else {
         let display;
         if (!isNaN(settings.monitor)) {
@@ -302,6 +333,62 @@ function createWindow(settings) {
     win = new BrowserWindow(winOpts);
 
     require("@electron/remote/main").enable(win.webContents);
+
+    let resizeTimer = null;
+    win.on("enter-full-screen", () => {
+        if (resizeTimer) {
+            clearTimeout(resizeTimer);
+            resizeTimer = null;
+        }
+        saveWindowState({ useFullscreen: true });
+    });
+
+    win.on("leave-full-screen", () => {
+        if (resizeTimer) {
+            clearTimeout(resizeTimer);
+            resizeTimer = null;
+        }
+        saveWindowState({ useFullscreen: false });
+        if (!win.isDestroyed() && !win.isMaximized()) {
+            win.setSize(windowState.width, windowState.height);
+        }
+    });
+
+    win.on("resize", () => {
+        if (resizeTimer) clearTimeout(resizeTimer);
+        resizeTimer = setTimeout(() => {
+            resizeTimer = null;
+            if (!win || win.isDestroyed() || win.isFullScreen()) return;
+            const keepGeom = isWayland
+                ? Boolean(currentSettings && currentSettings.keepGeometry === true)
+                : !(currentSettings && currentSettings.keepGeometry === false);
+
+            if (win.isMaximized()) {
+                if (!isWayland && keepGeom) {
+                    win.unmaximize();
+                    win.setFullScreen(true);
+                }
+                return;
+            }
+
+            const [w, h] = win.getSize();
+            if (keepGeom) {
+                const targetW = w >= h ? w : h;
+                const targetH = Math.max(400, Math.round(targetW * 9 / 16));
+                if (Math.abs(targetH - h) > 2 || targetW !== w) {
+                    win.setSize(targetW, targetH);
+                }
+                if (targetW >= 640 && targetH >= 400) {
+                    saveWindowState({ width: targetW, height: targetH });
+                }
+                return;
+            }
+
+            if (w >= 640 && h >= 400) {
+                saveWindowState({ width: w, height: h });
+            }
+        }, 250);
+    });
 
     win.webContents.on("did-start-navigation", (e, navUrl, isInPlace, isMainFrame) => {
         if (isMainFrame && !isInPlace) {
@@ -329,9 +416,9 @@ function createWindow(settings) {
     signale.complete("Frontend window created!");
     win.show();
     if (!isWayland) {
-        if (!settings.allowWindowed) {
+        if (!allowWindowed) {
             win.setResizable(false);
-        } else if (!lastWindowState.useFullscreen) {
+        } else if (!windowState.useFullscreen) {
             win.setFullScreen(false);
         }
     }
