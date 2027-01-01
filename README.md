@@ -4,12 +4,17 @@
   <br><br>
   <a href="https://github.com/Sphekes/edex-ui-revive/releases/latest"><img alt="Release" src="https://img.shields.io/github/release/Sphekes/edex-ui-revive.svg?style=popout"></a>
   <a href="https://github.com/Sphekes/edex-ui-revive/blob/main/LICENSE"><img alt="License" src="https://img.shields.io/github/license/Sphekes/edex-ui-revive.svg?style=popout"></a>
+  <a href="https://aur.archlinux.org/packages/edex-ui-revive-bin"><img alt="AUR Version" src="https://img.shields.io/aur/version/edex-ui-revive-bin"></a>
   <a href="packaging/arch/README.md"><img alt="Arch PKGBUILD" src="https://badgen.net/badge/Arch/PKGBUILD/cyan"></a>
   <br><br>
   <strong>eDEX-UI Revive</strong> — A modernized continuation of <a href="https://github.com/GitSquared/edex-ui">GitSquared/edex-ui</a>
 </p>
 
 ---
+
+<p align="center">
+  <img alt="eDEX-UI Default Theme Screenshot" src="media/screenshot_default.png" width="90%">
+</p>
 
 ## Overview
 
@@ -44,7 +49,11 @@ Rather than rewriting the UI from scratch and losing the original look and feel,
 ## Getting Started
 
 - **Prebuilt binaries:** Download from the [Releases](https://github.com/Sphekes/edex-ui-revive/releases) page (Linux `x64`/`arm64`, Windows `x64`, macOS `arm64`/`x64`).
-- **Arch Linux:** An in-repo `PKGBUILD` is provided under [`packaging/arch/`](packaging/arch/README.md).
+- **Arch Linux (AUR):** Install the prebuilt package [`edex-ui-revive-bin`](https://aur.archlinux.org/packages/edex-ui-revive-bin) (`x86_64` / `aarch64`):
+  ```bash
+  paru -S edex-ui-revive-bin   # or: yay -S edex-ui-revive-bin
+  ```
+  To build from source instead, an in-repo `PKGBUILD` is also provided under [`packaging/arch/`](packaging/arch/README.md).
 - **Run from source** (Node.js 24+):
   ```bash
   npm run install-linux   # or npm run install-windows
@@ -61,6 +70,7 @@ Rather than rewriting the UI from scratch and losing the original look and feel,
 ## Disclaimer
 
 - **Unofficial Continuation:** This repository is an independent community-maintained continuation of `GitSquared/edex-ui`. It is **not** affiliated with, endorsed by, or maintained by Gabriel Saillard or the original eDEX-UI project.
+- **AI-Assisted Modernization:** This modernization was developed with the help of AI coding tools out of appreciation for the original project, paired with multi-round security audits and real-hardware verification. Code reviews, feedback, and pull requests are welcome.
 - **Platform Testing Scope:** Primary real-hardware development and testing are performed on **Arch Linux + KDE Plasma 6 (Wayland)**. Windows and macOS code paths are preserved and packaged via CI, but may receive less frequent hands-on testing.
 - **Unsigned Binaries & Terminal Privileges:** Release artifacts are unsigned. Like any terminal emulator, eDEX-UI executes commands with your user account's shell privileges—review releases or build from source according to your own threat model.
 - **No Warranty:** Distributed under the GNU General Public License v3.0 **"AS IS"**, without warranty of any kind. See [`LICENSE`](LICENSE) for full terms.
